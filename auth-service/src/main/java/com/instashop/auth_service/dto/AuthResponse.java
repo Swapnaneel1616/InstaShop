@@ -19,4 +19,6 @@ public class AuthResponse {
     private long expiresInSeconds;
 
     private UserResponse user;
+
+    private String refreshToken;
 }
