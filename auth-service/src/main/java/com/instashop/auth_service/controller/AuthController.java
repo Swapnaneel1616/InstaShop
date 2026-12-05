@@ -48,4 +48,25 @@ public class AuthController {
         return ResponseEntity.ok(authService.me(userId));
     }
 
+    @PostMapping("/refresh")
+    @Operation(summary = "Get new access token using refresh token")
+    public ResponseEntity<AuthResponse> refresh(@Valid @RequestBody RefreshRequest request) {
+        return ResponseEntity.ok(authService.refresh(request));
+    }
+
+    @PostMapping("/logout")
+    @Operation(summary = "Revoke this refresh session")
+    public ResponseEntity<Void> logout(@Valid @RequestBody RefreshRequest request) {
+        authService.logout(request);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/logout-all")
+    @Operation(summary = "Revoke all sessions", security = @SecurityRequirement(name = "bearerAuth"))
+    public ResponseEntity<Void> logoutAll(Authentication authentication) {
+        UUID userId = (UUID) authentication.getPrincipal();
+        authService.logoutAll(userId);
+        return ResponseEntity.noContent().build();
+    }
+
 }

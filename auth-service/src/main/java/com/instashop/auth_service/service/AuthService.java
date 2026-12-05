@@ -20,6 +20,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final GoogleTokenService googleTokenService;
+    private final RefreshTokenService refreshTokenService;
 
     @Transactional
     public AuthResponse register(RegisterRequest request){
@@ -76,16 +77,55 @@ public class AuthService {
     }
 
     @Transactional
+    public AuthResponse refresh(RefreshRequest request) {
+        UUID userId = refreshTokenService.validateAndGetUserId(request.getRefreshToken());
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ApiException("User not found", HttpStatus.NOT_FOUND));
+
+        String newRefresh = refreshTokenService.rotate(request.getRefreshToken());
+        return AuthResponse.builder()
+                .accessToken(jwtService.generateAccessToken(user))
+                .refreshToken(newRefresh)
+                .tokenType("Bearer")
+                .expiresInSeconds(jwtService.getExpiresInSeconds())
+                .user(toUserResponse(user))
+                .build();
+    }
+
+    @Transactional
+    public void logout(RefreshRequest request) {
+        refreshTokenService.revoke(request.getRefreshToken());
+    }
+
+    @Transactional
+    public void logoutAll(UUID userId) {
+        refreshTokenService.revokeAllForUser(userId);
+    }
+
+    @Transactional
     public UserResponse me(UUID userId){
         User user = userRepository.findById(userId)
                 .orElseThrow(()->new ApiException("User not found", HttpStatus.NOT_FOUND));
         return toUserResponse(user);
     }
 
-    private AuthResponse toAuthResponse(User user) {
+//    For Stateless Response
+//    private AuthResponse toAuthResponse(User user) {
+//
+//        return AuthResponse.builder()
+//                .accessToken(jwtService.generateAccessToken(user))
+//                .tokenType("Bearer")
+//                .expiresInSeconds(jwtService.getExpiresInSeconds())
+//                .user(toUserResponse(user))
+//                .build();
+//    }
 
+//    For Hybrid Strategy -> Stateful + Stateless
+    private AuthResponse toAuthResponse(User user) {
+        String refresh = refreshTokenService.create(user);
         return AuthResponse.builder()
                 .accessToken(jwtService.generateAccessToken(user))
+                .refreshToken(refresh)
                 .tokenType("Bearer")
                 .expiresInSeconds(jwtService.getExpiresInSeconds())
                 .user(toUserResponse(user))
