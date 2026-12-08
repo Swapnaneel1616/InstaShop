@@ -1,22 +1,24 @@
 # Phase 1 — Auth Service
 
-**Status:** Planned / In progress  
-**Goal:** User register, login (password + Google), JWT issuance, Spring Security, Swagger, Postgres.  
-**Out of scope:** Gateway, Kafka, Nginx, cart, order, payment, rider.
+**Status:** Done  
+**Service:** `auth-service` (`com.instashop.auth_service`)  
+**Port:** `8081`  
+**Database:** Neon PostgreSQL — `auth_db`  
+**Goal:** User identity — register, login (password + Google), JWT access tokens, hybrid refresh sessions, Spring Security, Swagger.  
+**Out of scope:** API Gateway (Phase 2), catalog/cart/order, Kafka, Nginx.
 
 ---
 
-## 1. Phase objective
+## 1. Phase objective (delivered)
 
-Build a standalone **auth-service** that:
-
-- Registers users with **BCrypt**-hashed passwords
-- Logs in with email/password
-- Signs in with **Google ID token**
-- Issues **JWT** access tokens
-- Protects `/me` with Spring Security
-- Exposes APIs via **Swagger (springdoc)**
-- Persists users in **PostgreSQL** (Docker)
+- Register with **BCrypt**-hashed passwords  
+- Login with email/password  
+- Sign in with **Google ID token**  
+- Issue short-lived **JWT access** tokens (HS256, shared `JWT_SECRET`)  
+- **Hybrid auth:** refresh tokens stored in Postgres (`refresh_sessions`), rotate on refresh, logout / logout-all  
+- Protect `/me` and `/logout-all` with Bearer JWT  
+- Swagger (**springdoc**) + Actuator health  
+- Persist users + sessions in **Neon** `auth_db` (replaces local Docker Postgres)
 
 ---
 
@@ -26,30 +28,32 @@ Build a standalone **auth-service** that:
 
 ```mermaid
 flowchart LR
-  Client[Customer App / Swagger / Postman]
+  Client[Client / Postman / Swagger]
   Auth[auth-service :8081]
-  PG[(PostgreSQL auth_db)]
-  Google[Google OAuth ID Token verify]
+  PG[(Neon auth_db)]
+  Google[Google ID Token verify]
 
-  Client -->|HTTP JSON + JWT| Auth
+  Client -->|HTTP JSON + JWT / refresh| Auth
   Auth --> PG
   Auth -->|verify idToken| Google
 ```
 
+Direct calls to `:8081` work for Phase 1 testing. Production-style entry is via **api-gateway :8080** (Phase 2).
+
 ### 2.2 What exists vs later
 
-| Component | Phase 1 | Later phases |
-|-----------|---------|--------------|
-| auth-service | Yes | — |
-| Postgres | Yes | Shared / more DBs |
-| Redis / Kafka / Nginx | No | Phase 2+ |
-| api-gateway | No | Phase 2 |
-| cart / order / payment | No | Phase 3+ |
-| Prometheus / Grafana | Actuator only | Full later |
+| Component | Phase 1 | Later |
+|-----------|---------|--------|
+| auth-service | Yes | Hybrid refresh included |
+| Neon `auth_db` | Yes | — |
+| api-gateway | Phase 2 | — |
+| catalog-service | Phase 3 | — |
+| Redis / Kafka / Nginx | No | Later |
+| cart / order / payment | No | Later |
 
 ### 2.3 Consistency note
 
-Auth login/register: **consistency first** (correct user + password hash in Postgres). No async needed in Phase 1.
+Auth register/login/refresh: **consistency first** (correct credentials + session rows in Postgres). Sync HTTP only.
 
 ---
 
@@ -58,33 +62,37 @@ Auth login/register: **consistency first** (correct user + password hash in Post
 ### 3.1 Package structure
 
 ```text
-com.superapp.auth
+com.instashop.auth_service
 ├── AuthServiceApplication.java
 ├── config
 │   ├── SecurityConfig.java
 │   └── OpenApiConfig.java
+├── controller
+│   └── AuthController.java
 ├── dto
 │   ├── RegisterRequest.java
 │   ├── LoginRequest.java
 │   ├── GoogleLoginRequest.java
+│   ├── RefreshRequest.java
 │   ├── AuthResponse.java
 │   ├── UserResponse.java
 │   └── ApiError.java
 ├── entity
-│   └── User.java
+│   ├── User.java
+│   └── RefreshSession.java
 ├── exception
 │   ├── ApiException.java
 │   └── GlobalExceptionHandler.java
 ├── repository
-│   └── UserRepository.java
+│   ├── UserRepository.java
+│   └── RefreshSessionRepository.java
 ├── security
 │   └── JwtAuthFilter.java
-├── service
-│   ├── AuthService.java
-│   ├── JwtService.java
-│   └── GoogleTokenService.java
-└── web
-    └── AuthController.java
+└── service
+    ├── AuthService.java
+    ├── JwtService.java
+    ├── GoogleTokenService.java
+    └── RefreshTokenService.java
 ```
 
 ### 3.2 Data model
@@ -100,191 +108,169 @@ erDiagram
     timestamptz created_at
     timestamptz updated_at
   }
+  REFRESH_SESSION {
+    uuid id PK
+    uuid user_id
+    string token_hash
+    timestamptz expires_at
+    boolean revoked
+    timestamptz created_at
+  }
+  USER ||--o{ REFRESH_SESSION : has
 ```
+
+Refresh token returned to client: `{sessionId}.{rawSecret}`. Only **BCrypt hash** of raw secret is stored.
 
 ### 3.3 API surface
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| POST | `/api/v1/auth/register` | Public | Create user + JWT |
-| POST | `/api/v1/auth/login` | Public | Password login + JWT |
-| POST | `/api/v1/auth/google` | Public | Google ID token + JWT |
+| POST | `/api/v1/auth/register` | Public | Create user + access + refresh |
+| POST | `/api/v1/auth/login` | Public | Password login + tokens |
+| POST | `/api/v1/auth/google` | Public | Google ID token + tokens |
+| POST | `/api/v1/auth/refresh` | Public (body: refresh) | New access + rotated refresh |
+| POST | `/api/v1/auth/logout` | Public (body: refresh) | Revoke this session |
+| POST | `/api/v1/auth/logout-all` | Bearer JWT | Revoke all sessions for user |
 | GET | `/api/v1/auth/me` | Bearer JWT | Current user |
 | GET | `/swagger-ui.html` | Public | Swagger UI |
 | GET | `/actuator/health` | Public | Health |
 
-### 3.4 Class responsibilities
+### 3.4 Auth response shape
+
+```json
+{
+  "accessToken": "...",
+  "refreshToken": "uuid.raw...",
+  "tokenType": "Bearer",
+  "expiresInSeconds": 900,
+  "user": { "id": "...", "email": "...", "name": "..." }
+}
+```
+
+### 3.5 Class responsibilities
 
 | Class | Responsibility |
 |-------|----------------|
-| `User` | JPA entity |
-| `UserRepository` | DB access |
-| `AuthService` | Register / login / Google / me |
-| `JwtService` | Create & parse JWT |
+| `User` / `RefreshSession` | JPA entities |
+| `AuthService` | Register / login / Google / me / refresh / logout |
+| `JwtService` | Create & parse access JWT |
+| `RefreshTokenService` | Create, validate, rotate, revoke sessions |
 | `GoogleTokenService` | Verify Google ID token |
-| `JwtAuthFilter` | Bearer → SecurityContext |
-| `SecurityConfig` | PermitAll vs authenticated + BCrypt |
+| `JwtAuthFilter` | Bearer → `SecurityContext` (principal = user UUID) |
+| `SecurityConfig` | PermitAll vs authenticated + BCrypt bean |
 | `AuthController` | HTTP mapping |
-| `OpenApiConfig` | Swagger + Bearer scheme |
 
-### 3.5 Security rules
+### 3.6 Security rules
 
-- Passwords: **BCrypt only** (`PasswordEncoder`)
-- Session: **STATELESS**
-- CSRF: disabled for API
-- Public: register, login, google, swagger, health
-- Protected: `/api/v1/auth/me` and any future auth routes
+- Passwords / refresh raw secrets: **BCrypt** via `PasswordEncoder`  
+- Session policy: **STATELESS** (no HttpSession)  
+- Access JWT: ~15 minutes (`app.jwt.access-token-minutes`)  
+- Refresh: ~7 days (`app.refresh.days`), rotatable  
+- Public: register, login, google, refresh, logout, swagger, health  
+- Protected: `/me`, `/logout-all`
+
+### 3.7 Config / env (IntelliJ)
+
+| Variable | Purpose |
+|----------|---------|
+| `DB_HOST` | Neon pooler host |
+| `DB_USER` | e.g. `neondb_owner` |
+| `DB_PASSWORD` | Neon password |
+| `JWT_SECRET` | HS256 secret (≥ 32 chars) |
+| `GOOGLE_CLIENT_ID` | Google OAuth client id |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth client secret |
+
+Datasource URL pattern: `jdbc:postgresql://${DB_HOST}/auth_db?sslmode=require`
 
 ---
 
 ## 4. Runtime flows
 
-### 4.1 Register / Login
+### 4.1 Register / Login → hybrid tokens
 
 ```mermaid
 sequenceDiagram
   actor U as Client
   participant C as AuthController
   participant S as AuthService
-  participant DB as PostgreSQL
+  participant R as RefreshTokenService
+  participant DB as Neon auth_db
   participant J as JwtService
 
   U->>C: POST /register or /login
-  C->>S: register/login(dto)
-  alt register
-    S->>DB: existsByEmail? save User(BCrypt hash)
-  else login
-    S->>DB: findByEmail + passwordEncoder.matches
-  end
-  S->>J: generateAccessToken(user)
-  S-->>U: AuthResponse (JWT + UserResponse)
+  C->>S: register/login
+  S->>DB: users
+  S->>J: generateAccessToken
+  S->>R: create refresh session
+  R->>DB: refresh_sessions
+  S-->>U: AuthResponse access + refresh
 ```
 
-### 4.2 Google Sign-In
+### 4.2 Refresh
 
 ```mermaid
 sequenceDiagram
   actor U as Client
-  participant C as AuthController
   participant S as AuthService
-  participant G as GoogleTokenService
-  participant DB as PostgreSQL
+  participant R as RefreshTokenService
+  participant DB as Neon auth_db
 
-  U->>C: POST /google { idToken }
-  C->>S: loginWithGoogle
-  S->>G: verify(idToken)
-  G-->>S: sub, email, name
-  S->>DB: findByGoogleSub or findByEmail or create
-  S-->>U: AuthResponse (JWT)
+  U->>S: POST /refresh { refreshToken }
+  S->>R: validate + rotate
+  R->>DB: revoke old, insert new session
+  S-->>U: new access + new refresh
 ```
 
-### 4.3 Authenticated /me
+### 4.3 /me
 
-```mermaid
-sequenceDiagram
-  actor U as Client
-  participant F as JwtAuthFilter
-  participant C as AuthController
-  participant S as AuthService
-  participant DB as PostgreSQL
-
-  U->>F: GET /me + Authorization Bearer
-  F->>F: parse JWT → userId in SecurityContext
-  F->>C: authenticated request
-  C->>S: me(userId)
-  S->>DB: findById
-  S-->>U: UserResponse
-```
+Bearer access JWT → `JwtAuthFilter` → `AuthService.me(userId)`.
 
 ---
 
-## 5. Build steps (checklist)
+## 5. Build checklist (completed)
 
-| Step | Task | Done? |
-|------|------|-------|
-| 1 | Create `auth-service` on start.spring.io + extra deps (jjwt, google-api-client, springdoc) | [ ] |
-| 2 | Start Postgres Docker (`auth_db`) | [ ] |
-| 3 | Write `application.yml` | [ ] |
-| 4 | Entity `User` + `UserRepository` | [ ] |
-| 5 | DTOs (+ Lombok, `@Schema`) | [ ] |
-| 6 | `ApiException` + `GlobalExceptionHandler` | [ ] |
-| 7 | `JwtService`, `GoogleTokenService`, `AuthService` | [ ] |
-| 8 | `JwtAuthFilter`, `SecurityConfig`, `OpenApiConfig` | [ ] |
-| 9 | `AuthController` | [ ] |
-| 10 | Run app; test via Swagger (register → login → /me) | [ ] |
-
-### Step meanings (short)
-
-1. **Scaffold** — one Spring Boot app for identity only
-2. **Database** — place to store users
-3. **Config** — ports, DB, JWT, Google, Swagger
-4. **Model** — persistence shape
-5. **API contract** — request/response DTOs
-6. **Errors** — consistent JSON errors
-7. **Business logic** — hash, verify, tokens
-8. **Security** — who can call what
-9. **HTTP layer** — REST endpoints
-10. **Verify** — Phase 1 acceptance
+| Step | Task | Done |
+|------|------|------|
+| 1 | Scaffold `auth-service` (Boot 4.x, Java 25) + jjwt, google-api-client, springdoc | Yes |
+| 2 | Postgres / Neon `auth_db` | Yes (Neon) |
+| 3 | `application.yaml` + env secrets | Yes |
+| 4 | `User` + `UserRepository` | Yes |
+| 5 | DTOs + exceptions | Yes |
+| 6 | `JwtService`, `GoogleTokenService`, `AuthService` | Yes |
+| 7 | `JwtAuthFilter`, `SecurityConfig`, `OpenApiConfig` | Yes |
+| 8 | `AuthController` | Yes |
+| 9 | Hybrid: `RefreshSession`, `RefreshTokenService`, refresh/logout APIs | Yes |
+| 10 | E2E via Swagger/Postman | Yes |
 
 ---
 
-## 6. Dependencies (Phase 1)
+## 6. Dependencies
 
-- spring-boot-starter-web, validation, security
-- oauth2-client, oauth2-resource-server
-- data-jpa, postgresql
-- actuator
-- lombok
-- springdoc-openapi-starter-webmvc-ui
-- jjwt-api / jjwt-impl / jjwt-jackson
-- google-api-client
+- spring-boot-starter-webmvc, validation, security  
+- oauth2-client, oauth2-resource-server  
+- data-jpa, postgresql  
+- actuator, lombok  
+- springdoc-openapi-starter-webmvc-ui  
+- jjwt-api / jjwt-impl / jjwt-jackson  
+- google-api-client  
 
 ---
 
 ## 7. Acceptance criteria
 
-- [ ] `POST /register` creates user; password stored as BCrypt hash
-- [ ] `POST /login` returns JWT
-- [ ] `GET /me` with Bearer works; without token → 401
-- [ ] Swagger UI loads and documents Auth APIs
-- [ ] `/actuator/health` is UP
-- [ ] Google endpoint present (works when real `GOOGLE_CLIENT_ID` set)
+- [x] `POST /register` creates user; password is BCrypt  
+- [x] `POST /login` returns access + refresh  
+- [x] `GET /me` with Bearer works; without token → 401  
+- [x] `POST /refresh` rotates refresh; old refresh fails  
+- [x] `POST /logout` / `logout-all` revoke sessions  
+- [x] Swagger UI documents Auth APIs  
+- [x] `/actuator/health` UP  
+- [x] Google login works with real `GOOGLE_CLIENT_ID`  
+- [x] Runs against Neon `auth_db`
 
 ---
 
-## 8. Phase 1 workflow (planning → done)
+## 8. Next
 
-```mermaid
-flowchart TD
-  A[Create auth-service] --> B[Postgres up]
-  B --> C[application.yml]
-  C --> D[Entity + Repository]
-  D --> E[DTOs]
-  E --> F[Exceptions]
-  F --> G[Services]
-  G --> H[Security + OpenAPI]
-  H --> I[Controller]
-  I --> J[Swagger E2E test]
-  J --> K{Acceptance met?}
-  K -->|No| L[Fix issues]
-  L --> J
-  K -->|Yes| M[Phase 1 complete → docs/phase2.md]
-```
-
----
-
-## 9. Next phase (preview only)
-
-**Phase 2 (planned):** API Gateway + Nginx reverse proxy; other services validate JWT as resource servers.
-
-See `docs/phase2.md` when started.
-
----
-
-## 10. Related design decisions (from overall SuperApp)
-
-- Checkout/payment later: **consistency > availability**
-- Browse/cart UI later: **availability > consistency**
-- Async later: **Kafka**; edge later: **Nginx**
-- Phase 1: **sync only**, no Kafka
-```
+**Phase 2 (done):** see [`docs/phase2.md`](phase2.md) — API Gateway in front of auth.  
+**Phase 3 (in progress):** catalog-service — stores / products.

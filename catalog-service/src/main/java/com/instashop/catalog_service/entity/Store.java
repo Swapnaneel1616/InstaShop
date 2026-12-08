@@ -1,4 +1,4 @@
-package Entity;
+package com.instashop.catalog_service.entity;
 
 
 import jakarta.persistence.*;
