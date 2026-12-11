@@ -44,10 +44,11 @@ Direct calls to `:8081` work for Phase 1 testing. Production-style entry is via 
 
 | Component | Phase 1 | Later |
 |-----------|---------|--------|
-| auth-service | Yes | Hybrid refresh included |
+| auth-service | Yes | Hybrid refresh + roles included |
 | Neon `auth_db` | Yes | — |
-| api-gateway | Phase 2 | — |
-| catalog-service | Phase 3 | — |
+| api-gateway | Phase 2 (done) | — |
+| catalog-service | Phase 3 (done) | — |
+| user-service | Phase 4 | Profile + addresses |
 | Redis / Kafka / Nginx | No | Later |
 | cart / order / payment | No | Later |
 
@@ -267,10 +268,27 @@ Bearer access JWT → `JwtAuthFilter` → `AuthService.me(userId)`.
 - [x] `/actuator/health` UP  
 - [x] Google login works with real `GOOGLE_CLIENT_ID`  
 - [x] Runs against Neon `auth_db`
+- [x] Access JWT / `User` include `role`: `CUSTOMER` \| `ADMIN` (default `CUSTOMER`)
 
 ---
 
-## 8. Next
+## 8. Role claim (added post–Phase 1 / Phase 3b)
 
-**Phase 2 (done):** see [`docs/phase2.md`](phase2.md) — API Gateway in front of auth.  
-**Phase 3 (in progress):** catalog-service — stores / products.
+Access tokens and `UserResponse` include **`role`**:
+
+| Role | Meaning |
+|------|---------|
+| `CUSTOMER` | Shopper — default on register / Google |
+| `ADMIN` | Ops console — monitor customers, riders, sales, refunds later via admin APIs |
+
+**Riders** use a **separate** `rider-auth-service` later — not a third value on this enum.
+
+`JwtAuthFilter` maps the claim to `ROLE_{role}` authorities.
+
+---
+
+## 9. Next
+
+**Phase 2 (done):** [`phase2.md`](phase2.md) — API Gateway.  
+**Phase 3 (done):** [`phase3.md`](phase3.md) — catalog-service + gateway stores routes.  
+**Phase 4 (next):** `user-service` — profile + addresses.

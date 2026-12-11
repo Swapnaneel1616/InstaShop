@@ -5,7 +5,8 @@
 **Port:** `8080`  
 **Upstream:** `auth-service` `:8081`  
 **Goal:** Single entry for clients; route auth traffic; validate access JWTs at the edge; keep hybrid refresh public through the gateway.  
-**Out of scope:** Nginx (later), catalog routes (Phase 3), Kafka, service discovery.
+**Out of scope (at Phase 2 cut):** Nginx, Kafka, service discovery.  
+**Later (Phase 3, done):** catalog route `/api/v1/stores/**` — see [`phase3.md`](phase3.md).
 
 ---
 
@@ -30,14 +31,18 @@ flowchart LR
   Client[Client / Postman]
   GW[api-gateway :8080]
   Auth[auth-service :8081]
+  Cat[catalog-service :8082]
   PG[(Neon auth_db)]
+  CDB[(Neon catalog_db)]
 
   Client -->|HTTP :8080| GW
-  GW -->|proxy /api/v1/auth/**| Auth
+  GW -->|/api/v1/auth/**| Auth
+  GW -->|/api/v1/stores/**| Cat
   Auth --> PG
+  Cat --> CDB
 ```
 
-Clients should call **gateway** (`:8080`), not auth directly, once Phase 2 is in use.
+Clients should call **gateway** (`:8080`), not services directly. Catalog route was added in Phase 3.
 
 ### 2.2 Hybrid auth at the edge
 
@@ -54,7 +59,8 @@ Gateway does **not** talk to Redis/DB for sessions. Refresh stays on auth-servic
 |-----------|---------|--------|
 | api-gateway | Yes | More routes |
 | Auth routed via gateway | Yes | — |
-| Catalog routes | Phase 3 | — |
+| Catalog routes | Phase 3 (done) | — |
+| user-service routes | Phase 4 | — |
 | Nginx | No | Optional last |
 | Eureka / lb:// | No | Optional later |
 
@@ -84,12 +90,18 @@ spring.cloud.gateway.server.webmvc.routes:
     uri: http://localhost:8081
     predicates:
       - Path=/api/v1/auth/**
+  - id: catalog-service
+    uri: http://localhost:8082
+    predicates:
+      - Path=/api/v1/stores/**
 
 app.jwt.secret: ${JWT_SECRET}
 ```
 
 Property prefix for Boot 4 / Cloud 2025 WebMVC gateway:  
 `spring.cloud.gateway.server.webmvc.*`
+
+Do **not** leave an empty `spring.security.oauth2.resourceserver.jwt:` stub in YAML — use `JwtConfig` + `app.jwt.secret` only.
 
 ### 3.3 Security rules (gateway)
 
@@ -100,6 +112,7 @@ Property prefix for Boot 4 / Cloud 2025 WebMVC gateway:
 | `/api/v1/auth/google` | permitAll |
 | `/api/v1/auth/refresh` | permitAll |
 | `/api/v1/auth/logout` | permitAll |
+| `/api/v1/stores/**` | permitAll (Phase 3) |
 | `/actuator/health`, `/info` | permitAll |
 | OPTIONS `/**` | permitAll |
 | Everything else (e.g. `/me`, `/logout-all`) | authenticated (JWT) |
@@ -168,6 +181,7 @@ sequenceDiagram
 | 5 | Align public paths with hybrid refresh/logout | Yes |
 | 6 | Shared `JWT_SECRET` with auth | Yes |
 | 7 | Smoke: login / me / refresh through `:8080` | Yes |
+| 8 | Catalog route + public stores (Phase 3) | Yes |
 
 ---
 
@@ -191,19 +205,21 @@ sequenceDiagram
 - [x] `POST /api/v1/auth/refresh` works through gateway  
 - [x] Same `JWT_SECRET` as auth-service  
 - [x] `/actuator/health` on gateway is UP  
+- [x] `GET /api/v1/stores` through `:8080` reaches catalog (Phase 3)  
 
 ---
 
 ## 8. Ops notes
 
-- Start order: Neon reachable → **auth :8081** → **gateway :8080**  
-- Auth still owns Postgres; gateway is stateless  
+- Start order: Neon reachable → **auth :8081** → **catalog :8082** → **gateway :8080**  
+- Auth / catalog own their DBs; gateway is stateless  
 - **Nginx** deferred until multiple services + TLS edge are needed  
 
 ---
 
 ## 9. Next
 
-**Phase 3 (in progress):** `catalog-service` — Store / Product / StoreProduct on Neon `catalog_db`, then add gateway routes for `/api/v1/stores/**` and `/api/v1/products/**`.
+**Phase 3 (done):** [`phase3.md`](phase3.md) — catalog-service.  
+**Phase 4 (next):** `user-service` — profile + addresses, JWT-protected routes.
 
-See Phase 1: [`docs/phase1.md`](phase1.md).
+See Phase 1: [`phase1.md`](phase1.md).
