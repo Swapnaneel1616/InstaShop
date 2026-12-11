@@ -26,27 +26,27 @@ public class DataSeeder implements CommandLineRunner {
             return;
         }
 
-        Store wholeFoods = new Store();
-        wholeFoods.setName("Whole Foods — Downtown");
-        wholeFoods.setAddress("100 Market St");
-        wholeFoods.setActive(true);
-        storeRepository.save(wholeFoods);
+        Store mart = new Store();
+        mart.setName("InstaMart Local");
+        mart.setAddress("12 Harbor Ave");
+        mart.setActive(true);
+        storeRepository.save(mart);
 
-        Store costco = new Store();
-        costco.setName("Costco — Suburb");
-        costco.setAddress("500 Warehouse Ave");
-        costco.setActive(true);
-        storeRepository.save(costco);
+        Store style = new Store();
+        style.setName("Urban Style");
+        style.setAddress("88 Fashion Blvd");
+        style.setActive(true);
+        storeRepository.save(style);
 
-        Product banana = product("Organic Banana", "Produce", "lb");
-        Product milk = product("2% Milk", "Dairy", "gallon");
-        Product bread = product("Sourdough Loaf", "Bakery", "each");
+        Product tee = product("Classic Tee", "Apparel", "each");
+        Product jeans = product("Slim Jeans", "Apparel", "each");
+        Product milk = product("Farm Milk", "Grocery", "gallon");
+        Product bread = product("City Bakery Loaf", "Grocery", "each");
 
-        link(wholeFoods, banana, "0.79");
-        link(wholeFoods, milk, "4.49");
-        link(wholeFoods, bread, "5.99");
-        link(costco, banana, "0.59");
-        link(costco, milk, "3.99");
+        link(style, tee, "24.99");
+        link(style, jeans, "59.99");
+        link(mart, milk, "3.49");
+        link(mart, bread, "4.29");
     }
 
     private Product product(String name, String category, String unit) {

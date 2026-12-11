@@ -1,6 +1,7 @@
 package com.instashop.auth_service.service;
 
 import com.instashop.auth_service.dto.*;
+import com.instashop.auth_service.entity.Role;
 import com.instashop.auth_service.entity.User;
 import com.instashop.auth_service.exception.ApiException;
 import com.instashop.auth_service.repository.UserRepository;
@@ -34,6 +35,7 @@ public class AuthService {
         user.setEmail(email);
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         user.setName(request.getName());
+        user.setRole(Role.CUSTOMER);
 
         userRepository.save(user);
         return toAuthResponse(user);
@@ -64,6 +66,7 @@ public class AuthService {
                     created.setEmail(profile.email().toLowerCase());
                     created.setGoogleSub(profile.subject());
                     created.setName(profile.name());
+                    created.setRole(Role.CUSTOMER);
 
                     return userRepository.save(created);
                 });
@@ -137,6 +140,7 @@ public class AuthService {
                 .id(user.getId())
                 .email(user.getEmail())
                 .name(user.getName())
+                .role(user.getRole().name())
                 .build();
     }
 }
