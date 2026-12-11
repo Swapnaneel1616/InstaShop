@@ -24,7 +24,7 @@ public class CatalogController {
         return ResponseEntity.ok(catalogService.listStores());
     }
 
-    @GetMapping("/stores/{storesId}")
+    @GetMapping("/stores/{storeId}")
     public ResponseEntity<StoreResponse> getStore(@PathVariable UUID storeId){
         return ResponseEntity.ok(catalogService.getStore(storeId));
     }
