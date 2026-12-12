@@ -49,20 +49,36 @@ Clients should call **gateway** (`:8080`), not services directly. Catalog route 
 | Token | Where validated | State |
 |-------|-----------------|--------|
 | Access JWT | Gateway `JwtDecoder` + auth `JwtAuthFilter` | Stateless signature check |
-| Refresh token | Auth only (`RefreshTokenService` + DB) | Stateful session row |
+| Refresh token | Auth only (`RefreshTokenService` + **Postgres**) | Stateful session row |
 
-Gateway does **not** talk to Redis/DB for sessions. Refresh stays on auth-service.
+Gateway does **not** own refresh sessions. Refresh durability stays on auth-service + `auth_db`.
 
-### 2.3 What exists vs later
+**Phase 3c:** Gateway **does** use **Valkey** for edge **rate limiting** (and optionally shared blacklist checks). That is not “session stickiness.”
+
+### 2.3 Protocols at the gateway
+
+| Hop | Protocol |
+|-----|----------|
+| Client → gateway | **REST + JWT** |
+| Gateway → auth / catalog / future services | **REST** (ingress) |
+| Service ↔ service (cart→catalog, …) | **gRPC** (not via gateway) |
+| Async | **Kafka** (not via gateway) |
+
+See [`architecture-decisions.md`](architecture-decisions.md).
+
+### 2.4 What exists vs later
 
 | Component | Phase 2 | Later |
 |-----------|---------|--------|
 | api-gateway | Yes | More routes |
 | Auth routed via gateway | Yes | — |
 | Catalog routes | Phase 3 (done) | — |
+| Valkey rate limit on gateway | Phase 3c | `rl:ip:*`, `rl:user:*` |
+| Route timeouts / CB | Phase 3c / hardening | Resilience4j |
 | user-service routes | Phase 4 | — |
-| Nginx | No | Optional last |
-| Eureka / lb:// | No | Optional later |
+| Nginx LB (RR / least-conn) | No | Multi-replica deploy |
+| Eureka / `lb://` | No | When discovery exists |
+| Sticky sessions | **Never** | Forbidden |
 
 ---
 
@@ -211,15 +227,30 @@ sequenceDiagram
 
 ## 8. Ops notes
 
-- Start order: Neon reachable → **auth :8081** → **catalog :8082** → **gateway :8080**  
-- Auth / catalog own their DBs; gateway is stateless  
-- **Nginx** deferred until multiple services + TLS edge are needed  
+- Start order: Neon → **Valkey** (after 3c) → **auth :8081** → **catalog :8082** → **gateway :8080**  
+- Auth / catalog own their DBs; gateway is stateless for JWT (no sticky sessions)  
+- **Nginx** LB in front of N gateways when deploying multi-instance  
+- Edge rate limits: Valkey (Phase 3c)  
 
 ---
 
-## 9. Next
+## 9. Valkey upgrade (Phase 3c — planned)
+
+| Use | Purpose |
+|-----|---------|
+| Rate limit by IP / user | Protect auth login and public catalog from abuse |
+| Optional shared JWT blacklist lookup | Align with auth logout kill-switch |
+| Route timeouts | Fail fast to downstream |
+
+LB later: Nginx → round-robin / least-conn → gateway replicas → `/actuator/health`.
+
+---
+
+## 10. Next
 
 **Phase 3 (done):** [`phase3.md`](phase3.md) — catalog-service.  
-**Phase 4 (next):** `user-service` — profile + addresses, JWT-protected routes.
+**Phase 3c (next infra):** Valkey on gateway + auth + catalog.  
+**Phase 4 (next service):** `user-service` — profile + addresses.  
+**Architecture law:** [`architecture-decisions.md`](architecture-decisions.md).
 
 See Phase 1: [`phase1.md`](phase1.md).

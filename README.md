@@ -26,11 +26,12 @@ Shopping another shop = another cart / payment / order.
 | 2 | `api-gateway` `:8080` | Done |
 | 3 | `catalog-service` `:8082` | Done |
 | 3b | JWT roles `CUSTOMER` / `ADMIN` | Done |
-| 4 | `user-service` (profile + addresses) | Next |
-| 5+ | cart → order → payment → Kafka/notify → rider/delivery → admin/refunds | Planned |
-| Later | Valkey, Nginx, CB/retry, LB, k8s, observability | Hardening |
+| 3c | Valkey on auth / gateway / catalog (RL, cache, auth hot path) | Next infra |
+| 4 | `user-service` (profile + addresses) | Next service |
+| 5+ | cart (gRPC→catalog) → order → payment → Kafka/notify → rider/delivery → admin | Planned |
+| Later | Nginx LB, OpenSearch, MinIO, CB everywhere, k8s, observability | Hardening |
 
-Docs: [`docs/phase1.md`](docs/phase1.md) · [`docs/phase2.md`](docs/phase2.md) · [`docs/phase3.md`](docs/phase3.md)
+**Docs:** [`docs/architecture-decisions.md`](docs/architecture-decisions.md) (locked) · [`docs/phase1.md`](docs/phase1.md) · [`docs/phase2.md`](docs/phase2.md) · [`docs/phase3.md`](docs/phase3.md)
 
 ---
 
@@ -55,6 +56,24 @@ flowchart TB
 ```
 
 **Important:** auth and catalog do **not** call each other. Identity rides on the **JWT**; browse is public via the gateway.
+
+### Protocol & data law (locked)
+
+> **External = REST + JWT. Internal sync = gRPC. Async = Kafka. GraphQL = optional BFF only.**  
+> **Postgres = source of truth per service. Valkey = cache / rate limit / cart / geo / auth hot path.**  
+> Full detail: [`docs/architecture-decisions.md`](docs/architecture-decisions.md).
+
+| Protocol | Where |
+|----------|--------|
+| **REST** | Apps → gateway → services (ingress) |
+| **gRPC** | Sync service↔service (starts with cart→catalog) |
+| **Kafka** | Order/pay/notify/delivery events |
+| **GraphQL** | Optional UI BFF later — **never** inside domain services |
+
+| Store | Where |
+|-------|--------|
+| **PostgreSQL** | auth, catalog, user, order, payment, … |
+| **Valkey** | Gateway RL; auth login RL / blacklist; catalog cache; carts; geo; idempotency |
 
 ---
 
@@ -86,13 +105,21 @@ flowchart TB
   GW --> NOTIF[notification-service]
 
   AUTH --> AuthDB[(auth_db)]
+  AUTH --> VK[(Valkey)]
   USER --> UserDB[(user_db)]
+  USER --> VK
   CAT --> CatDB[(catalog_db)]
+  CAT --> VK
   CART --> CartDB[(cart_db)]
-  CART --> Valkey[(Valkey / Redis OSS)]
+  CART --> VK
+  CART -->|gRPC| CAT
+  ORD -->|gRPC| CART
+  ORD -->|gRPC| USER
+  ORD -->|gRPC| PAY
   ORD --> OrdDB[(order_db)]
   PAY --> PayDB[(payment_db)]
   DEL --> DelDB[(delivery_db)]
+  DEL --> VK
   DEL --> OSRM[OSRM / Nominatim]
   ORD --> Kafka[Apache Kafka]
   PAY --> Kafka
@@ -142,8 +169,9 @@ Card payments still need a PSP adapter (Stripe/Razorpay test); business logic st
 
 | Flow | Priority |
 |------|----------|
-| Browse catalog | Availability (cache later) |
-| Cart | Availability (Valkey) |
+| Browse catalog | Availability (Valkey cache + PG) |
+| Cart | Availability (Valkey + PG) |
+| Auth refresh durability | Consistency (Postgres SoT; Valkey for RL/revoke) |
 | Checkout / payment / refund | **Consistency** |
 | Notifications / rider location | Async / availability |
 
@@ -195,9 +223,11 @@ DB_PASSWORD=...
 JWT_SECRET=...          # auth + gateway (+ user-service later)
 GOOGLE_CLIENT_ID=...    # auth only
 GOOGLE_CLIENT_SECRET=...
+REDIS_HOST=localhost    # Valkey — after Phase 3c
+REDIS_PORT=6379
 ```
 
-3. Start: **auth :8081** → **catalog :8082** → **gateway :8080**  
+3. Start: **Valkey** (after 3c) → **auth :8081** → **catalog :8082** → **gateway :8080**  
 
 | Check | URL |
 |-------|-----|
@@ -211,11 +241,12 @@ GOOGLE_CLIENT_SECRET=...
 
 ```text
 SuperApp/
-├── README.md                 ← this file
+├── README.md
 ├── docs/
-│   ├── phase1.md             # auth
-│   ├── phase2.md             # gateway
-│   └── phase3.md             # catalog
+│   ├── architecture-decisions.md   # locked protocols / DBs / LB
+│   ├── phase1.md
+│   ├── phase2.md
+│   └── phase3.md
 ├── auth-service/
 ├── api-gateway/
 └── catalog-service/
@@ -225,13 +256,14 @@ SuperApp/
 
 ## Roadmap (production path)
 
-1. **user-service** — profile + addresses  
-2. **cart-service** — per-store cart + Valkey  
-3. **order + payment** — one cart = one pay  
-4. **Kafka + notifications**  
-5. **rider-auth + delivery** (OSRM/Nominatim)  
-6. **Admin APIs** — sales, users, riders, refunds, reviews  
-7. **Hardening** — Nginx, LB, timeouts, circuit breakers, Prometheus/Grafana  
+1. **Phase 3c** — Valkey: gateway rate limit, auth RL/blacklist, catalog cache  
+2. **user-service** — profile + addresses (`user_db`)  
+3. **cart-service** — per-store cart + Valkey + **gRPC → catalog**  
+4. **order + payment** — gRPC to cart/user/pay; one cart = one pay  
+5. **Kafka + notifications**  
+6. **rider-auth + delivery** (OSRM/Nominatim + Valkey geo)  
+7. **Admin APIs** — sales, users, riders, refunds, reviews  
+8. **Hardening** — Nginx LB, CB/retry, OpenSearch, MinIO, Prometheus/Grafana  
 
 ---
 

@@ -6,7 +6,8 @@
 **Database:** Neon PostgreSQL — `catalog_db`  
 **Gateway:** `Path=/api/v1/stores/**` → `http://localhost:8082` (public read)  
 **Goal:** Multi-store catalog for InstaShop — stores, products, per-store prices.  
-**Out of scope:** Cart, checkout, admin catalog writes, search/OpenSearch, Valkey cache (later).
+**Out of scope (at Phase 3 cut):** Cart, checkout, admin catalog writes, OpenSearch.  
+**Planned upgrade (Phase 3c):** Valkey read-through cache for stores/products — see [`architecture-decisions.md`](architecture-decisions.md).
 
 ---
 
@@ -31,13 +32,16 @@ flowchart LR
   GW[api-gateway :8080]
   Cat[catalog-service :8082]
   DB[(Neon catalog_db)]
+  VK[(Valkey Phase 3c)]
 
-  Client -->|GET /api/v1/stores/**| GW
+  Client -->|REST GET /api/v1/stores/**| GW
   GW -->|proxy public| Cat
   Cat --> DB
+  Cat -.->|read-through cache| VK
 ```
 
-Auth is **not** called for browse. Customer JWT is used later for cart/order.
+Auth is **not** called for browse. Customer JWT is used later for cart/order.  
+**Public API = REST.** Catalog will expose **gRPC** later for **cart → catalog** internal price checks (not for browsers).
 
 ### 2.2 Placement in SuperApp
 
@@ -52,7 +56,16 @@ Auth is **not** called for browse. Customer JWT is used later for cart/order.
 
 ### 2.3 Consistency note
 
-Catalog browse: **availability-first** (public reads). Checkout/payment later remain **consistency-first**.
+Catalog browse: **availability-first** (public reads + Valkey cache in 3c).  
+Postgres `catalog_db` remains **source of truth**. Checkout/payment later remain **consistency-first**.
+
+### 2.4 Protocols
+
+| Hop | Protocol |
+|-----|----------|
+| Client → gateway → catalog | **REST** |
+| cart → catalog (Phase 5) | **gRPC** |
+| Search filters (later) | OpenSearch (not Redis-as-search) |
 
 ---
 
@@ -248,10 +261,23 @@ Done alongside / after catalog (not catalog code):
 
 ---
 
-## 9. Next
+## 9. Valkey upgrade (Phase 3c — planned)
 
-**Phase 4:** `user-service` — customer profile + addresses (`user_db`), gateway `/api/v1/users/**`, JWT required (`CUSTOMER`).  
+| Cache key idea | Data | TTL idea |
+|----------------|------|----------|
+| `catalog:stores:active` | Active store list | 30–60s |
+| `catalog:store:{id}:products` | Priced products for store | 30–60s |
 
-Then: cart (per store) → order → payment → Kafka/notify → rider/delivery → admin/refunds → OSS hardening (Valkey, Nginx, CB).
+Invalidate (or short TTL) when admin catalog writes exist.  
+**Do not** use Valkey as the only copy of catalog data.
 
+---
+
+## 10. Next
+
+**Phase 3c (next infra):** Valkey — catalog cache + auth/gateway RL.  
+**Phase 4:** `user-service` — profile + addresses (`user_db`), REST via gateway, JWT required.  
+**Phase 5:** cart + Valkey carts + **gRPC → catalog**.  
+
+Architecture law: [`architecture-decisions.md`](architecture-decisions.md).  
 See also: [`phase1.md`](phase1.md), [`phase2.md`](phase2.md).

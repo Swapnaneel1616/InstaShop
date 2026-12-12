@@ -5,7 +5,8 @@
 **Port:** `8081`  
 **Database:** Neon PostgreSQL — `auth_db`  
 **Goal:** User identity — register, login (password + Google), JWT access tokens, hybrid refresh sessions, Spring Security, Swagger.  
-**Out of scope:** API Gateway (Phase 2), catalog/cart/order, Kafka, Nginx.
+**Out of scope (at Phase 1 cut):** API Gateway, catalog/cart/order, Kafka, Nginx.  
+**Planned upgrade (Phase 3c):** Valkey for login rate-limit, optional access blacklist, revoke assist — see [`architecture-decisions.md`](architecture-decisions.md).
 
 ---
 
@@ -31,30 +32,35 @@ flowchart LR
   Client[Client / Postman / Swagger]
   Auth[auth-service :8081]
   PG[(Neon auth_db)]
+  VK[(Valkey Phase 3c)]
   Google[Google ID Token verify]
 
-  Client -->|HTTP JSON + JWT / refresh| Auth
+  Client -->|REST JSON + JWT / refresh| Auth
   Auth --> PG
+  Auth -.->|RL / blacklist / revoke assist| VK
   Auth -->|verify idToken| Google
 ```
 
-Direct calls to `:8081` work for Phase 1 testing. Production-style entry is via **api-gateway :8080** (Phase 2).
+Direct calls to `:8081` work for Phase 1 testing. Production-style entry is via **api-gateway :8080** (Phase 2). Protocol: **REST** north-south; no public gRPC on auth.
 
 ### 2.2 What exists vs later
 
 | Component | Phase 1 | Later |
 |-----------|---------|--------|
 | auth-service | Yes | Hybrid refresh + roles included |
-| Neon `auth_db` | Yes | — |
+| Neon `auth_db` | Yes | Postgres = SoT for users + refresh hashes |
+| Valkey on auth | Phase 3c | Login RL, fail counters, optional `jti` blacklist |
 | api-gateway | Phase 2 (done) | — |
 | catalog-service | Phase 3 (done) | — |
 | user-service | Phase 4 | Profile + addresses |
-| Redis / Kafka / Nginx | No | Later |
+| Kafka / Nginx | No | Notify / edge LB later |
 | cart / order / payment | No | Later |
 
 ### 2.3 Consistency note
 
-Auth register/login/refresh: **consistency first** (correct credentials + session rows in Postgres). Sync HTTP only.
+Auth register/login/refresh: **consistency first**.  
+**Postgres** = source of truth for users and refresh token hashes.  
+**Valkey** (Phase 3c) = rate limits, brute-force counters, optional instant access revoke — not a replacement for `refresh_sessions`.
 
 ---
 
@@ -287,8 +293,23 @@ Access tokens and `UserResponse` include **`role`**:
 
 ---
 
-## 9. Next
+## 9. Valkey upgrade (Phase 3c — planned)
+
+| Use | Key idea | Notes |
+|-----|----------|--------|
+| Login / IP rate limit | `auth:rl:login:{ip}` | Block brute-force before DB hammering |
+| Failed login counter | `auth:login:fail:{email}` | Temporary lockout |
+| Access token blacklist | `auth:blacklist:access:{jti}` | Optional instant kill until access TTL |
+| Refresh allowlist (optional) | `auth:refresh:allow:{sessionId}` | Faster revoke checks; **DB still durable SoT** |
+
+See [`architecture-decisions.md`](architecture-decisions.md) §3.
+
+---
+
+## 10. Next
 
 **Phase 2 (done):** [`phase2.md`](phase2.md) — API Gateway.  
-**Phase 3 (done):** [`phase3.md`](phase3.md) — catalog-service + gateway stores routes.  
-**Phase 4 (next):** `user-service` — profile + addresses.
+**Phase 3 (done):** [`phase3.md`](phase3.md) — catalog-service.  
+**Phase 3c (next infra):** Valkey on auth / gateway / catalog.  
+**Phase 4 (next service):** `user-service` — profile + addresses.  
+**Architecture law:** [`architecture-decisions.md`](architecture-decisions.md).
