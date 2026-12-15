@@ -22,6 +22,7 @@ public class AuthService {
     private final JwtService jwtService;
     private final GoogleTokenService googleTokenService;
     private final RefreshTokenService refreshTokenService;
+    private final LoginRateLimitService loginRateLimitService;
 
     @Transactional
     public AuthResponse register(RegisterRequest request){
@@ -42,16 +43,17 @@ public class AuthService {
     }
 
     @Transactional
-    public AuthResponse login(LoginRequest request){
+    public AuthResponse login(LoginRequest request, String ip) {
         String email = request.getEmail().trim().toLowerCase();
-
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(()-> new ApiException("Invalid Email or Password", HttpStatus.UNAUTHORIZED));
-
-        if(user.getPasswordHash() == null || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())){
+        loginRateLimitService.checkAllowed(ip, email);
+        User user = userRepository.findByEmail(email).orElse(null);
+        if (user == null
+                || user.getPasswordHash() == null
+                || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+            loginRateLimitService.onFailure(ip, email);
             throw new ApiException("Invalid Email or Password", HttpStatus.UNAUTHORIZED);
         }
-
+        loginRateLimitService.onSuccess(ip, email);
         return toAuthResponse(user);
     }
 

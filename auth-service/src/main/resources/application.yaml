@@ -20,6 +20,11 @@ spring:
       hibernate:
         format_sql: true
 
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
   security:
     oauth2:
       client:
@@ -40,6 +45,11 @@ app:
     days: 7
   google:
     client-id: ${GOOGLE_CLIENT_ID}
+
+  security:
+    login-max-failures: 5
+    login-window-seconds: 900
+    login-block-seconds: 900
 
 springdoc:
   api-docs:
