@@ -32,18 +32,17 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class CatalogService {
     private final StoreRepository storeRepository;
-    private final ProductRepository productRepository;
     private final StoreProductRepository storeProductRepository;
 
 
-    private static final int Default_Page_Size = 20;
+    private static final int Default_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 100;
 
     private Pageable pageRequest(int page , int size, Sort sort){
         if(page<0){
             throw new ApiException("page must be 0 or greater", HttpStatus.BAD_REQUEST);
         }
-        int safeSize = size< 1 ? Default_Page_Size : Math.min(size , MAX_PAGE_SIZE);
+        int safeSize = size< 1 ? Default_PAGE_SIZE : Math.min(size , MAX_PAGE_SIZE);
         return PageRequest.of(page , safeSize , sort);
     }
 

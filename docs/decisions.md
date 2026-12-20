@@ -6,6 +6,8 @@
 
 **Status values:** Accepted · Superseded (replaced by a later decision) · Planned (decided, not yet implemented) · In progress
 
+**Logging rules (from D-045 onward):** every new decision records the exact time it was taken (**Date**, UTC-5) and the decision it followed (**After**). Nothing is ever deleted: replaced decisions are marked *Superseded by D-xxx*, and changes to existing entries are added as timestamped **Update** lines and listed in [§6 Update log](#6-update-log).
+
 ---
 
 ## 1. How the decisions evolved
@@ -57,7 +59,7 @@ flowchart TD
   P2["Nov 24 – Dec 4 · Phase 2 gateway + hybrid auth<br/>D-019 → D-022"]
   P3["Dec 8 · Phase 3 catalog-service<br/>D-023 → D-025"]
   P3b["Dec 10–11 · Product redefined + architecture locked<br/>D-026 → D-039"]
-  P3c["Dec 14–19 · Phase 3c Redis hardening<br/>D-040 → D-043"]
+  P3c["Dec 14–20 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-052"]
   P4["Next · Phase 4 user-service"]
 
   P0 --> P1 --> P2 --> P3 --> P3b --> P3c --> P4
@@ -304,7 +306,7 @@ flowchart TD
 
 ---
 
-### Phase 3c — Redis hardening (Dec 14–19, 2026)
+### Phase 3c — Redis hardening (Dec 14–20, 2026)
 
 #### D-040 — Login brute-force protection
 - **Date:** 2026-12-14
@@ -318,11 +320,14 @@ flowchart TD
 - **Future:** Token bucket via a Redis Lua script at the gateway; Nginx `limit_req` (leaky bucket) at the edge.
 - **Rejected for now:** Leaky bucket inside the gateway (queues requests and holds threads; penalises normal app bursts).
 - **Status:** In progress
+- **Update (2026-12-20 01:20):** Filter and service reviewed with no errors; now **Accepted (implemented)**.
+- **Update (2026-12-20 01:38):** Redis-down behaviour defined in D-045 (fail open).
 
 #### D-042 — Catalog read-through cache
 - **Date:** 2026-12-19
 - **Decision:** Cache `catalog:stores:active` and `catalog:store:{id}:products` in Redis with a 30–60 second expiry; load from Postgres on a miss; clear on admin writes.
 - **Status:** Planned (next)
+- **Update (2026-12-20 02:42):** Now that listings are paginated, sorted, and filtered, the cache keys are refined by D-052.
 
 #### D-043 — Optional instant access-token revocation
 - **Date:** 2026-12-20
@@ -333,6 +338,70 @@ flowchart TD
 #### D-044 — Planned infrastructure
 - **Decision:** OpenSearch (search), MinIO (images), Nominatim + OSRM (geo and routing), Prometheus + Grafana + Loki + OpenTelemetry/Jaeger (observability), Docker Compose → Kubernetes/k3s (deployment), Stripe/Razorpay test-mode adapter (payments).
 - **Status:** Planned
+
+#### D-045 — Rate limiting fails open when Redis is down
+- **Date:** 2026-12-20 01:38 (UTC-5)
+- **After:** D-041
+- **Decision:** If Redis cannot be reached, `IpRateLimitService` catches `DataAccessException`, logs it, and lets the request through instead of returning an error.
+- **Why:** A rate limiter is a protection layer, not a core feature. A Redis outage should not take the whole API down; briefly losing rate limiting is the smaller risk.
+- **Trade-off:** During a Redis outage there is no IP limit. Login brute-force protection (D-040) is a separate choice and may fail closed later.
+- **Status:** Accepted (implemented)
+
+#### D-046 — Remove the N+1 query from product listing
+- **Date:** 2026-12-20 01:41 (UTC-5)
+- **After:** D-045
+- **Decision:** Listing a store's products no longer runs one product lookup per row. First step: load the store's rows, then fetch all products in one `findAllById` and match them in memory with a map.
+- **Why:** 50 products used to mean 51 queries; database round trips grow with the page and dominate latency at scale.
+- **Status:** Accepted (implemented). The batch lookup was later replaced by a single join query (D-049).
+
+#### D-047 — Offset pagination with a standard page envelope
+- **Date:** 2026-12-20 02:01 (UTC-5)
+- **After:** D-046
+- **Decision:** `GET /stores` and `GET /stores/{id}/products` take `page` (default 0) and `size` (default 20, max 100). `page < 0` returns 400. Responses use `PageResponse` (`items`, `page`, `size`, `totalElements`, `totalPages`, `hasNext`). Every sort ends with an ID tie-breaker so pages never repeat or skip rows.
+- **Why:** Unbounded lists get slower and heavier as stores grow. Adding paging now avoids a breaking API change later, and the size cap protects the database from huge requests.
+- **Future:** Keyset (cursor) pagination for deep, constantly growing lists such as order history.
+- **Example:** `GET /api/v1/stores?page=0&size=2` → 2 stores plus `"totalElements": 3, "hasNext": true`.
+- **Status:** Accepted (implemented)
+
+#### D-048 — Sort only from a fixed list; no random order
+- **Date:** 2026-12-20 02:20 (UTC-5)
+- **After:** D-047
+- **Decision:** The `sort` parameter is an enum `ProductSort`: `NAME_ASC` (default), `NAME_DESC`, `PRICE_ASC`, `PRICE_DESC`, `NEWEST`. Each option appends `sp.id ASC` as a tie-breaker. Unknown values return 400 listing the allowed values.
+- **Why:** A fixed list prevents clients from sorting on arbitrary or unindexed columns. A deterministic order keeps paging correct and responses cacheable.
+- **Rejected:** Random order, because it reshuffles on every request (items repeat or vanish between pages) and makes caching useless.
+- **Example:** `?sort=PRICE_DESC` → most expensive first; `?sort=RANDOM` → 400.
+- **Status:** Accepted (implemented)
+
+#### D-049 — Optional filters with a single join query
+- **Date:** 2026-12-20 02:42 (UTC-5)
+- **After:** D-048
+- **Decision:** Product listing accepts optional `category`, `minPrice`, `maxPrice`, and `q` (name search), grouped in a `ProductFilter` record. One JPQL query joins `StoreProduct` with `Product`, applies only the filters that were sent, builds `StoreProductResponse` objects directly (`select new ...`), and uses an explicit count query for paging. Input is normalised (trimmed, lowercased; blank means no filter). Negative prices or `minPrice > maxPrice` return 400.
+- **Why:** Category and name live on `Product`, while price and availability live on `StoreProduct`, so filtering and sorting across both needs a join inside the database. One query plus one count replaces the batch lookup from D-046.
+- **Future:** Full-text and faceted search move to OpenSearch (search-service); indexes on `store_products (store_id, available, price)` and `products (category)` as data grows.
+- **Example:** `?category=grocery&minPrice=10&maxPrice=100&q=rice` → grocery items priced 10–100 whose name contains "rice".
+- **Status:** Accepted (implemented). Supersedes the batch-lookup approach in D-046.
+
+#### D-050 — Catalog error handling covers every failure type
+- **Date:** 2026-12-20 02:53 (UTC-5)
+- **After:** D-049
+- **Decision:** catalog-service's `GlobalExceptionHandler` returns the standard `ApiError` (D-017) for: `ApiException` (the status it carries, such as 404 "Store not found"); parameter type mismatches (400, naming the parameter and listing enum values); unknown routes (404); and anything unexpected (generic 500, with the full stack trace only in the server log).
+- **Why:** Clients always get one predictable error shape, and internal details (SQL, class names, stack traces) never leak.
+- **Example:** `storeId=abc` → 400 "Invalid value 'abc' for parameter 'storeId'".
+- **Status:** Accepted (implemented)
+
+#### D-051 — Short Redis timeouts
+- **Date:** 2026-12-20 01:38 (UTC-5)
+- **After:** D-045
+- **Decision:** Set `spring.data.redis.timeout` and `connect-timeout` to 500ms in the gateway and auth-service.
+- **Why:** Failing open (D-045) only helps if a Redis outage is detected quickly; default timeouts would make every request hang first.
+- **Status:** Planned (not yet in the yaml files)
+
+#### D-052 — Catalog cache keys include filters, sort, and page
+- **Date:** 2026-12-20 02:42 (UTC-5)
+- **After:** D-049
+- **Decision:** The product listing cache key contains every input that changes the result: store ID, normalised filters, sort, page, and size (for example `catalog:store:{id}:products:{category}:{min}:{max}:{q}:{sort}:{page}:{size}`), with a 30–60 second expiry.
+- **Why:** A key without these parts would return the wrong page or the wrong filter results. Normalising input first (D-049) lets equivalent requests share one entry.
+- **Status:** Planned (next). Refines D-042.
 
 ---
 
@@ -345,7 +414,7 @@ flowchart TB
   Client["Client / Postman"]
   GW["api-gateway :8080<br/>JWT verify · IP rate limit"]
   AUTH["auth-service :8081<br/>login · Google · refresh · roles"]
-  CAT["catalog-service :8082<br/>stores · products · prices"]
+  CAT["catalog-service :8082<br/>stores · products · prices<br/>pagination · sort · filter"]
   ADB[("Neon auth_db")]
   CDB[("Neon catalog_db")]
   R[("Redis")]
@@ -506,3 +575,17 @@ flowchart TD
 | 10 | media (MinIO) | Planned |
 | 11 | admin APIs, refunds | Planned |
 | 12 | Nginx, replicas, Resilience4j, observability, Kubernetes | Planned |
+
+---
+
+## 6. Update log
+
+Every change to this file, newest at the bottom. Times are UTC-5.
+
+| When | Change |
+|---|---|
+| 2026-12-20 01:18 | File created with D-001 → D-044 and flows |
+| 2026-12-20 03:01 | Added D-045 → D-052 (fail-open rate limit, N+1 fix, pagination, sort, filters + join, catalog error handling, Redis timeouts, cache keys) |
+| 2026-12-20 03:01 | D-041 and D-042: added Update lines (D-041 now implemented; D-042 keys refined by D-052) |
+| 2026-12-20 03:01 | Timeline (Phase 3c now D-040 → D-052, Dec 14–20); "System today" diagram shows pagination · sort · filter on catalog |
+| 2026-12-20 03:01 | Added logging rules: exact time, "After" link, nothing deleted |
