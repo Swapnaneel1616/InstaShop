@@ -31,7 +31,7 @@ Shopping another shop = another cart / payment / order.
 | 5+ | cart (gRPC→catalog) → order → payment → Kafka/notify → rider/delivery → admin | Planned |
 | Later | Nginx LB, OpenSearch, MinIO, CB everywhere, k8s, observability | Hardening |
 
-**Docs:** [`docs/architecture-decisions.md`](docs/architecture-decisions.md) (locked) · [`docs/phase1.md`](docs/phase1.md) · [`docs/phase2.md`](docs/phase2.md) · [`docs/phase3.md`](docs/phase3.md)
+**Docs:** [`docs/architecture-decisions.md`](docs/architecture-decisions.md) (locked) · [`docs/decisions.md`](docs/decisions.md) (decision log) · [`docs/phase1.md`](docs/phase1.md) · [`docs/phase2.md`](docs/phase2.md) · [`docs/phase3.md`](docs/phase3.md)
 
 ---
 
@@ -244,6 +244,7 @@ SuperApp/
 ├── README.md
 ├── docs/
 │   ├── architecture-decisions.md   # locked protocols / DBs / LB
+│   ├── decisions.md                # chronological decision log
 │   ├── phase1.md
 │   ├── phase2.md
 │   └── phase3.md
