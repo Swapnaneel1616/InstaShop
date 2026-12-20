@@ -18,6 +18,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import com.instashop.catalog_service.dto.ProductFilter;
+import com.instashop.catalog_service.dto.ProductSort;
 
 import java.util.List;
 import java.util.UUID;
@@ -71,33 +73,30 @@ public class CatalogService {
 //    }
 
     @Transactional(readOnly = true)
-    public PageResponse<StoreProductResponse> listProductsForStore(UUID storeId , int page , int size) {
-        if(!storeRepository.existsById(storeId)) {
+    public PageResponse<StoreProductResponse> listProductsForStore(
+            UUID storeId, ProductFilter filter, ProductSort sort, int page, int size) {
+
+        if (!storeRepository.existsById(storeId)) {
             throw new ApiException("Store not found", HttpStatus.NOT_FOUND);
         }
+        validatePriceRange(filter);
 
-        Page<StoreProduct> storeProductPage = storeProductRepository.findByStoreIdAndAvailableTrue(
-                storeId , pageRequest(page , size, Sort.by("price" , "id"))
-        );
-//      Query -> All available items for stores
-        List<StoreProduct> storeProducts = storeProductPage.getContent();
+        String category = normalize(filter.category());
+        String q = normalize(filter.q());
+        String namePattern = q == null ? null : "%" + q + "%";
 
-//        Collects distinct product ids
+        Page<StoreProductResponse> result = storeProductRepository.searchStoreProducts(
+                storeId,
+                category,
+                filter.minPrice(),
+                filter.maxPrice(),
+                namePattern,
+                pageRequest(page, size, sort.toSort()));
 
-        Set<UUID> productIds = storeProducts.stream()
-                .map(StoreProduct::getProductId)
-                .collect(Collectors.toSet());
-
-//        Query: load all those products at once
-        Map<UUID , Product> productsById = productRepository.findAllById(productIds).stream()
-                .collect(Collectors.toMap(Product::getId , Function.identity()));
-
-//        Query(0): MAtch each item to its product in memory
-        List<StoreProductResponse> items = storeProducts.stream()
-                .map(sp -> toStoreProductResponse(sp, productsById.get(sp.getProductId())))
-                .toList();
-        return PageResponse.of(storeProductPage, items);
+        return PageResponse.of(result, result.getContent());
     }
+
+
 
     @Transactional(readOnly = true)
     public PageResponse<StoreResponse> listStores(int page, int size) {
@@ -133,5 +132,20 @@ public class CatalogService {
                 .address(store.getAddress())
                 .active(store.isActive())
                 .build();
+    }
+
+    private void validatePriceRange(ProductFilter filter) {
+        if (filter.minPrice() != null && filter.minPrice().signum() < 0
+                || filter.maxPrice() != null && filter.maxPrice().signum() < 0) {
+            throw new ApiException("Prices must be 0 or greater", HttpStatus.BAD_REQUEST);
+        }
+        if (filter.minPrice() != null && filter.maxPrice() != null
+                && filter.minPrice().compareTo(filter.maxPrice()) > 0) {
+            throw new ApiException("minPrice cannot be greater than maxPrice", HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    private String normalize(String value) {
+        return value == null || value.isBlank() ? null : value.trim().toLowerCase();
     }
 }
