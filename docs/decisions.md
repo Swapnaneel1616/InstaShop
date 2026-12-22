@@ -306,6 +306,7 @@ flowchart TD
 - **Status:** In progress
 - **Update (2026-12-20 03:03):** A hardening review added D-053 → D-061. Phase 3c is complete once D-051, D-052, and D-053 → D-059 are implemented; D-060 and D-061 can follow before deployment.
 - **Update (2026-12-22 01:57):** D-051 and D-053 → D-059 implemented; D-062 (gateway) and D-064 implemented. Remaining for Phase 3c: D-062/D-063 in auth, then the catalog cache (D-042, D-052).
+- **Update (2026-12-22 02:03):** D-062/D-063 implemented in auth (testing deferred). Remaining for Phase 3c: the catalog cache (D-042, D-052) and the deferred Redis-outage tests for gateway and auth.
 
 ---
 
@@ -493,6 +494,7 @@ flowchart TD
 - **Rejected:** Returning 500 (wrong meaning, retry storms); waiting on Redis for every request during an outage.
 - **Future:** Replace the hand-written breaker with Resilience4j `CircuitBreaker` (D-038) for metrics and configuration; same behaviour.
 - **Status:** Gateway **implemented** (`IpRateLimitService`, verified with `mvnw compile` at 2026-12-22 01:29). Auth **in progress** (with D-063).
+- **Update (2026-12-22 02:03):** Auth `LoginRateLimitService` now has the same 30-second `redisRetryAt` breaker; auth part **implemented (testing pending)**.
 
 #### D-063 — Auth login limits fall back to in-memory counters when Redis is down
 - **Date:** 2026-12-22 01:53 (UTC-5)
@@ -502,6 +504,7 @@ flowchart TD
 - **Trade-off:** Limits are per instance during an outage (3 auth instances → up to 15 attempts instead of 5). When Redis returns, shared counting resumes.
 - **Rejected:** Fail closed with 500 (blocks real users); fail open with no limit (brute force during outages).
 - **Status:** In progress — Caffeine dependency added to `auth-service/pom.xml`; the service class is not yet replaced.
+- **Update (2026-12-22 02:03):** `LoginRateLimitService` replaced: constructor injection with `@Value` durations, `localFailures` / `localBlocks` Caffeine caches, every Redis call wrapped, local blocks checked first so an outage-time block lasts its full duration. Now **implemented (testing pending)**. Tests to run with Redis stopped: correct password → 200; 5 wrong passwords → 401, 6th → 429; one warning per 30 seconds in the log.
 
 #### D-064 — Redis is excluded from health checks of services that work without it
 - **Date:** 2026-12-22 01:30 (UTC-5)
@@ -510,6 +513,7 @@ flowchart TD
 - **Why:** With Redis in the health check, a Redis outage marks every gateway instance DOWN; a load balancer (Nginx/Kubernetes) would then remove all of them, turning a handled outage into a full outage. Redis problems are still visible in logs, and later in Prometheus/Grafana alerts.
 - **Rule:** Only disable a dependency's health check once the service truly works without it.
 - **Status:** Implemented in both yaml files (2026-12-22 01:56). **Caution:** auth's flag is already set but D-063 is not finished, so with Redis down auth would report UP while logins fail — complete D-063 promptly.
+- **Update (2026-12-22 02:03):** Caution resolved — D-063 is implemented, so auth now serves logins without Redis and reporting UP is accurate.
 
 #### D-065 — When circuit breakers and Nginx arrive
 - **Date:** 2026-12-22 00:09 (UTC-5)
@@ -709,3 +713,4 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-22 01:57 | D-051 and D-053 → D-059 marked implemented (Update lines, verified in code) |
 | 2026-12-22 01:57 | Added D-062 (Redis circuit breaker, never 500), D-063 (auth in-memory fallback), D-064 (Redis out of health checks), D-065 (Resilience4j in Phase 5, Nginx in Phase 12) |
 | 2026-12-22 01:57 | D-039 Update line with remaining Phase 3c work; timeline now Dec 14–22, D-040 → D-065 |
+| 2026-12-22 02:03 | D-062 (auth) and D-063 marked implemented, testing pending; D-064 caution resolved; D-039 remaining work updated |
