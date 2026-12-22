@@ -59,7 +59,7 @@ flowchart TD
   P2["Nov 24 – Dec 4 · Phase 2 gateway + hybrid auth<br/>D-019 → D-022"]
   P3["Dec 8 · Phase 3 catalog-service<br/>D-023 → D-025"]
   P3b["Dec 10–11 · Product redefined + architecture locked<br/>D-026 → D-039"]
-  P3c["Dec 14–20 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-061"]
+  P3c["Dec 14–22 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-065"]
   P4["Next · Phase 4 user-service"]
 
   P0 --> P1 --> P2 --> P3 --> P3b --> P3c --> P4
@@ -305,6 +305,7 @@ flowchart TD
 - **Decision:** Before building user-service, add login rate limiting (auth), edge rate limiting (gateway), and read-through caching (catalog).
 - **Status:** In progress
 - **Update (2026-12-20 03:03):** A hardening review added D-053 → D-061. Phase 3c is complete once D-051, D-052, and D-053 → D-059 are implemented; D-060 and D-061 can follow before deployment.
+- **Update (2026-12-22 01:57):** D-051 and D-053 → D-059 implemented; D-062 (gateway) and D-064 implemented. Remaining for Phase 3c: D-062/D-063 in auth, then the catalog cache (D-042, D-052).
 
 ---
 
@@ -399,6 +400,7 @@ flowchart TD
 - **Decision:** Set `spring.data.redis.timeout` and `connect-timeout` to 500ms in the gateway and auth-service.
 - **Why:** Failing open (D-045) only helps if a Redis outage is detected quickly; default timeouts would make every request hang first.
 - **Status:** Planned (not yet in the yaml files)
+- **Update (2026-12-21 23:55):** `timeout: 500ms` and `connect-timeout: 500ms` added to both yaml files; now **Accepted (implemented)**. Paired with the circuit breaker in D-062.
 
 #### D-052 — Catalog cache keys include filters, sort, and page
 - **Date:** 2026-12-20 02:42 (UTC-5)
@@ -414,6 +416,7 @@ flowchart TD
 - **Why:** The client controls `X-Forwarded-For`. Sending a different fake value on every request gives a fresh 100-request allowance each time, which makes the limit useless.
 - **Example:** Today `X-Forwarded-For: 1.1.1.1`, then `1.1.1.2`, … is never limited; after the change all those requests count against the caller's one real IP.
 - **Status:** Planned
+- **Update (2026-12-21 23:55):** `IpRateLimitFilter.clientIp` now returns `request.getRemoteAddr()` only; now **Accepted (implemented)**.
 
 #### D-054 — Only GET is public on catalog routes
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -421,6 +424,7 @@ flowchart TD
 - **Decision:** The gateway's public rule becomes `GET /api/v1/stores/**`. Any other method on catalog routes requires a valid JWT, and admin write endpoints also require `ROLE_ADMIN` (D-027).
 - **Why:** The current rule makes every method public. As soon as admin endpoints such as `POST /api/v1/stores` exist, anyone could call them without logging in.
 - **Status:** Planned
+- **Update (2026-12-21 23:55):** Gateway `SecurityConfig` uses `.requestMatchers(HttpMethod.GET, "/api/v1/stores/**").permitAll()`; now **Accepted (implemented)**.
 
 #### D-055 — Inactive stores are hidden everywhere
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -428,6 +432,7 @@ flowchart TD
 - **Decision:** `GET /stores/{id}` and `GET /stores/{id}/products` look stores up with `findByIdAndActiveTrue` / `existsByIdAndActiveTrue` and return 404 for an inactive store, matching the store list, which already shows active stores only.
 - **Why:** A store an admin deactivated is hidden from the list but can still be opened and browsed directly by its ID.
 - **Status:** Planned
+- **Update (2026-12-21 23:55):** `StoreRepository` has `findByIdAndActiveTrue` / `existsByIdAndActiveTrue`, used by `CatalogService`; now **Accepted (implemented)**.
 
 #### D-056 — Spring's own request errors keep their real status
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -436,6 +441,7 @@ flowchart TD
 - **Why:** Today the catch-all turns these into 500, which hides client mistakes as server failures and pollutes error metrics.
 - **Example:** `POST /api/v1/stores` → 405 instead of 500.
 - **Status:** Planned
+- **Update (2026-12-21 23:55):** `GlobalExceptionHandler.handleOther` passes through 4xx statuses from `ErrorResponse`; the separate `NoResourceFoundException` handler was removed as redundant. Now **Accepted (implemented)**.
 
 #### D-057 — Cap how deep offset paging can go
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -443,6 +449,7 @@ flowchart TD
 - **Decision:** Reject requests with 400 when `page × size` exceeds 10,000 rows. Deeper browsing is expected to use filters, search (OpenSearch), or keyset pagination.
 - **Why:** `size` is capped but `page` is not. `?page=10000000` makes Postgres read and discard millions of rows before returning anything, so a single request can load the database.
 - **Status:** Planned
+- **Update (2026-12-21 23:55):** `CatalogService.pageRequest` rejects `page × size ≥ 10,000` (`MAX_RESULT_WINDOW`); now **Accepted (implemented)**.
 
 #### D-058 — Bounded search and filter input
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -450,6 +457,7 @@ flowchart TD
 - **Decision:** `q` and `category` are limited to 100 characters; `%` and `_` in `q` are escaped so they match literally; `minPrice` / `maxPrice` must not exceed a maximum (for example 10,000,000). Violations return 400.
 - **Why:** Unbounded text makes every pattern match expensive, unescaped wildcards let `q=%` match everything, and huge numbers such as `1e999999999` can overflow Postgres and surface as 500.
 - **Status:** Planned
+- **Update (2026-12-21 23:55):** Implemented in `CatalogService` (`normalize` length check, `escapeLike`, `checkPrice` with `MAX_PRICE`) and the repository query (`like :namePattern escape '\\'` — Hibernate 6 treats backslash as an escape inside query strings, so the query needs two backslashes, written as four in the Java text block). Now **Accepted (implemented)**.
 
 #### D-059 — Services are reachable only through the gateway
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -457,6 +465,7 @@ flowchart TD
 - **Decision:** Backend services are not exposed to clients. In development, catalog (and later every service) binds to `127.0.0.1`; in deployment, services sit on a private Docker/Kubernetes network and only the gateway (behind Nginx) is published.
 - **Why:** Calling `:8082` directly skips rate limiting and every other protection the gateway provides.
 - **Status:** Planned
+- **Update (2026-12-21 23:55):** catalog yaml has `server.address: 127.0.0.1`; now **Accepted (implemented)** for development. Note: call catalog directly via `127.0.0.1:8082` (some tools resolve `localhost` to IPv6 `::1`).
 
 #### D-060 — Production-safe runtime settings
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -475,6 +484,39 @@ flowchart TD
 - **Decision:** Add `store_products (store_id, available, price)` for filtering and price sorting, and `products (category)` for category filters. Name search with a leading wildcard (`%rice%`) cannot use a normal index; a `pg_trgm` index or OpenSearch (search-service) handles it later.
 - **Why:** Keeps listing queries fast as stores and products grow, instead of scanning whole tables.
 - **Status:** Planned
+
+#### D-062 — Redis circuit breaker; a Redis outage never returns 500
+- **Date:** 2026-12-22 00:06 (UTC-5)
+- **After:** D-051
+- **Decision:** After a Redis call fails, a service stops calling Redis for 30 seconds (`redisRetryAt`), then lets one request try again. During the skip window it uses its fallback instantly: the gateway allows the request (D-045), auth uses in-memory limits (D-063), catalog will read from Postgres (D-052). A Redis outage is never reported to clients as 500.
+- **Why:** A timeout alone is not enough under heavy traffic. With 200 Tomcat threads each waiting 500ms for Redis, one instance can serve only ~400 requests/second; at 2,000 requests/second the rest queue up and fail, so "fail open" still becomes an outage. With the breaker, only one request per 30 seconds pays the wait. A 500 would also mislead monitoring and trigger client retry storms.
+- **Rejected:** Returning 500 (wrong meaning, retry storms); waiting on Redis for every request during an outage.
+- **Future:** Replace the hand-written breaker with Resilience4j `CircuitBreaker` (D-038) for metrics and configuration; same behaviour.
+- **Status:** Gateway **implemented** (`IpRateLimitService`, verified with `mvnw compile` at 2026-12-22 01:29). Auth **in progress** (with D-063).
+
+#### D-063 — Auth login limits fall back to in-memory counters when Redis is down
+- **Date:** 2026-12-22 01:53 (UTC-5)
+- **After:** D-062
+- **Decision:** `LoginRateLimitService` keeps per-instance failure and block counters in Caffeine caches (same 5 failures / 15 minutes / 15-minute block, max 100,000 entries) and uses them whenever Redis is unavailable. Every Redis call is wrapped, including `onSuccess`, so a correct password never fails because of Redis.
+- **Why:** Today a Redis outage makes **every** login return 500, even with the correct password — a full login outage caused by a security add-on. Failing fully open would remove brute-force protection. The local fallback keeps logins working and still limits attackers.
+- **Trade-off:** Limits are per instance during an outage (3 auth instances → up to 15 attempts instead of 5). When Redis returns, shared counting resumes.
+- **Rejected:** Fail closed with 500 (blocks real users); fail open with no limit (brute force during outages).
+- **Status:** In progress — Caffeine dependency added to `auth-service/pom.xml`; the service class is not yet replaced.
+
+#### D-064 — Redis is excluded from health checks of services that work without it
+- **Date:** 2026-12-22 01:30 (UTC-5)
+- **After:** D-062
+- **Decision:** `management.health.redis.enabled: false` in api-gateway and auth-service (and in catalog once its cache exists). `/actuator/health` answers "can this instance serve requests?", not "is every dependency up?".
+- **Why:** With Redis in the health check, a Redis outage marks every gateway instance DOWN; a load balancer (Nginx/Kubernetes) would then remove all of them, turning a handled outage into a full outage. Redis problems are still visible in logs, and later in Prometheus/Grafana alerts.
+- **Rule:** Only disable a dependency's health check once the service truly works without it.
+- **Status:** Implemented in both yaml files (2026-12-22 01:56). **Caution:** auth's flag is already set but D-063 is not finished, so with Redis down auth would report UP while logins fail — complete D-063 promptly.
+
+#### D-065 — When circuit breakers and Nginx arrive
+- **Date:** 2026-12-22 00:09 (UTC-5)
+- **After:** D-062
+- **Decision:** Resilience4j (circuit breakers, retries, bulkheads, D-038) is added in **Phase 5** with the first service-to-service call (cart → catalog over gRPC). Nginx (D-019, D-037) is added in **Phase 12**, when multiple gateway instances run behind it. Until then, Redis is the only shared dependency on the request path and is protected by D-062.
+- **Why:** Circuit breakers protect calls between services, and none exist yet. Nginx balances traffic across several gateways and terminates TLS; with one local gateway it would only add a hop.
+- **Status:** Accepted (reconfirms D-019, D-037, D-038)
 
 ---
 
@@ -664,3 +706,6 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-20 03:01 | Added logging rules: exact time, "After" link, nothing deleted |
 | 2026-12-21 23:17 | Added D-053 → D-061 from the 2026-12-20 03:03 hardening review (rate-limit IP spoofing, GET-only public catalog, hide inactive stores, correct status for Spring errors, paging depth cap, bounded search input, gateway-only access, production settings, indexes) — all Planned |
 | 2026-12-21 23:17 | Update lines added to D-025, D-039, D-041, and D-050 pointing to the new decisions; timeline now D-040 → D-061 |
+| 2026-12-22 01:57 | D-051 and D-053 → D-059 marked implemented (Update lines, verified in code) |
+| 2026-12-22 01:57 | Added D-062 (Redis circuit breaker, never 500), D-063 (auth in-memory fallback), D-064 (Redis out of health checks), D-065 (Resilience4j in Phase 5, Nginx in Phase 12) |
+| 2026-12-22 01:57 | D-039 Update line with remaining Phase 3c work; timeline now Dec 14–22, D-040 → D-065 |
