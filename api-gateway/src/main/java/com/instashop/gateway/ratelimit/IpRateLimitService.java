@@ -14,6 +14,8 @@ import java.time.Duration;
 @RequiredArgsConstructor
 public class IpRateLimitService {
 
+    private static final long REDIS_RETRY_MS = 30_000;
+
     private final StringRedisTemplate redis;
 
     @Value("${app.security.rl-ip-limit}")
@@ -22,7 +24,12 @@ public class IpRateLimitService {
     @Value("${app.security.rl-ip-window-seconds}")
     private long windowSeconds;
 
+    private volatile long redisRetryAt = 0;
+
     public boolean tryConsume(String ip) {
+        if (System.currentTimeMillis() < redisRetryAt) {
+            return true;
+        }
         String key = "rl:ip:" + ip;
         try {
             Long n = redis.opsForValue().increment(key);
@@ -31,7 +38,8 @@ public class IpRateLimitService {
             }
             return n == null || n <= limit;
         } catch (DataAccessException e) {
-            log.warn("Rate limiter unavailable, allowing request: {}", e.getMessage());
+            redisRetryAt = System.currentTimeMillis() + REDIS_RETRY_MS;
+            log.warn("Rate limiter unavailable, allowing requests for {}s: {}", REDIS_RETRY_MS / 1000, e.getMessage());
             return true;
         }
     }
