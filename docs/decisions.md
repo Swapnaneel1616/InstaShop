@@ -59,7 +59,7 @@ flowchart TD
   P2["Nov 24 – Dec 4 · Phase 2 gateway + hybrid auth<br/>D-019 → D-022"]
   P3["Dec 8 · Phase 3 catalog-service<br/>D-023 → D-025"]
   P3b["Dec 10–11 · Product redefined + architecture locked<br/>D-026 → D-039"]
-  P3c["Dec 14–20 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-052"]
+  P3c["Dec 14–20 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-061"]
   P4["Next · Phase 4 user-service"]
 
   P0 --> P1 --> P2 --> P3 --> P3b --> P3c --> P4
@@ -218,6 +218,7 @@ flowchart TD
 - **Date:** 2026-12-08
 - **Decision:** `GET /api/v1/stores/**` needs no login. Auth and catalog never call each other; identity travels in the JWT.
 - **Status:** Accepted
+- **Update (2026-12-20 03:03):** The gateway rule currently makes every method public, not only GET; D-054 restricts it to GET.
 
 ---
 
@@ -303,6 +304,7 @@ flowchart TD
 - **Date:** 2026-12-11
 - **Decision:** Before building user-service, add login rate limiting (auth), edge rate limiting (gateway), and read-through caching (catalog).
 - **Status:** In progress
+- **Update (2026-12-20 03:03):** A hardening review added D-053 → D-061. Phase 3c is complete once D-051, D-052, and D-053 → D-059 are implemented; D-060 and D-061 can follow before deployment.
 
 ---
 
@@ -322,6 +324,7 @@ flowchart TD
 - **Status:** In progress
 - **Update (2026-12-20 01:20):** Filter and service reviewed with no errors; now **Accepted (implemented)**.
 - **Update (2026-12-20 01:38):** Redis-down behaviour defined in D-045 (fail open).
+- **Update (2026-12-20 03:03):** Client identification refined by D-053 (stop trusting `X-Forwarded-For`).
 
 #### D-042 — Catalog read-through cache
 - **Date:** 2026-12-19
@@ -388,6 +391,7 @@ flowchart TD
 - **Why:** Clients always get one predictable error shape, and internal details (SQL, class names, stack traces) never leak.
 - **Example:** `storeId=abc` → 400 "Invalid value 'abc' for parameter 'storeId'".
 - **Status:** Accepted (implemented)
+- **Update (2026-12-20 03:03):** The catch-all also catches Spring's built-in request errors (for example a wrong HTTP method) and returns 500; D-056 fixes this.
 
 #### D-051 — Short Redis timeouts
 - **Date:** 2026-12-20 01:38 (UTC-5)
@@ -402,6 +406,75 @@ flowchart TD
 - **Decision:** The product listing cache key contains every input that changes the result: store ID, normalised filters, sort, page, and size (for example `catalog:store:{id}:products:{category}:{min}:{max}:{q}:{sort}:{page}:{size}`), with a 30–60 second expiry.
 - **Why:** A key without these parts would return the wrong page or the wrong filter results. Normalising input first (D-049) lets equivalent requests share one entry.
 - **Status:** Planned (next). Refines D-042.
+
+#### D-053 — Rate-limit by the real connection address, not a client header
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-041
+- **Decision:** The gateway rate limiter identifies the client by `request.getRemoteAddr()` only. `X-Forwarded-For` is trusted only once a known proxy (Nginx, D-037) sits in front, and only when the request actually comes from that proxy's address.
+- **Why:** The client controls `X-Forwarded-For`. Sending a different fake value on every request gives a fresh 100-request allowance each time, which makes the limit useless.
+- **Example:** Today `X-Forwarded-For: 1.1.1.1`, then `1.1.1.2`, … is never limited; after the change all those requests count against the caller's one real IP.
+- **Status:** Planned
+
+#### D-054 — Only GET is public on catalog routes
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-025
+- **Decision:** The gateway's public rule becomes `GET /api/v1/stores/**`. Any other method on catalog routes requires a valid JWT, and admin write endpoints also require `ROLE_ADMIN` (D-027).
+- **Why:** The current rule makes every method public. As soon as admin endpoints such as `POST /api/v1/stores` exist, anyone could call them without logging in.
+- **Status:** Planned
+
+#### D-055 — Inactive stores are hidden everywhere
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-047
+- **Decision:** `GET /stores/{id}` and `GET /stores/{id}/products` look stores up with `findByIdAndActiveTrue` / `existsByIdAndActiveTrue` and return 404 for an inactive store, matching the store list, which already shows active stores only.
+- **Why:** A store an admin deactivated is hidden from the list but can still be opened and browsed directly by its ID.
+- **Status:** Planned
+
+#### D-056 — Spring's own request errors keep their real status
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-050
+- **Decision:** The catch-all handler checks for Spring's `ErrorResponse` type and returns that error's status (405 wrong method, 400 unreadable body, 415 wrong content type, 404 unknown route). Only truly unexpected errors become 500.
+- **Why:** Today the catch-all turns these into 500, which hides client mistakes as server failures and pollutes error metrics.
+- **Example:** `POST /api/v1/stores` → 405 instead of 500.
+- **Status:** Planned
+
+#### D-057 — Cap how deep offset paging can go
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-047
+- **Decision:** Reject requests with 400 when `page × size` exceeds 10,000 rows. Deeper browsing is expected to use filters, search (OpenSearch), or keyset pagination.
+- **Why:** `size` is capped but `page` is not. `?page=10000000` makes Postgres read and discard millions of rows before returning anything, so a single request can load the database.
+- **Status:** Planned
+
+#### D-058 — Bounded search and filter input
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-049
+- **Decision:** `q` and `category` are limited to 100 characters; `%` and `_` in `q` are escaped so they match literally; `minPrice` / `maxPrice` must not exceed a maximum (for example 10,000,000). Violations return 400.
+- **Why:** Unbounded text makes every pattern match expensive, unescaped wildcards let `q=%` match everything, and huge numbers such as `1e999999999` can overflow Postgres and surface as 500.
+- **Status:** Planned
+
+#### D-059 — Services are reachable only through the gateway
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-020
+- **Decision:** Backend services are not exposed to clients. In development, catalog (and later every service) binds to `127.0.0.1`; in deployment, services sit on a private Docker/Kubernetes network and only the gateway (behind Nginx) is published.
+- **Why:** Calling `:8082` directly skips rate limiting and every other protection the gateway provides.
+- **Status:** Planned
+
+#### D-060 — Production-safe runtime settings
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-059
+- **Decision:**
+  - Query timeout of 3 seconds (`jakarta.persistence.query.timeout`) so one slow query cannot hold a request thread indefinitely
+  - Flyway migrations with `ddl-auto: validate` instead of `ddl-auto: update`
+  - `show-sql` off outside development
+  - `DataSeeder` runs only with the `dev` profile
+- **Why:** Schema changes must be versioned and reviewable, logs must not fill with SQL, and seed data must never land in a real database.
+- **Status:** Planned (before deployment)
+
+#### D-061 — Indexes for catalog queries
+- **Date:** 2026-12-20 03:03 (UTC-5)
+- **After:** D-049
+- **Decision:** Add `store_products (store_id, available, price)` for filtering and price sorting, and `products (category)` for category filters. Name search with a leading wildcard (`%rice%`) cannot use a normal index; a `pg_trgm` index or OpenSearch (search-service) handles it later.
+- **Why:** Keeps listing queries fast as stores and products grow, instead of scanning whole tables.
+- **Status:** Planned
 
 ---
 
@@ -589,3 +662,5 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-20 03:01 | D-041 and D-042: added Update lines (D-041 now implemented; D-042 keys refined by D-052) |
 | 2026-12-20 03:01 | Timeline (Phase 3c now D-040 → D-052, Dec 14–20); "System today" diagram shows pagination · sort · filter on catalog |
 | 2026-12-20 03:01 | Added logging rules: exact time, "After" link, nothing deleted |
+| 2026-12-21 23:17 | Added D-053 → D-061 from the 2026-12-20 03:03 hardening review (rate-limit IP spoofing, GET-only public catalog, hide inactive stores, correct status for Spring errors, paging depth cap, bounded search input, gateway-only access, production settings, indexes) — all Planned |
+| 2026-12-21 23:17 | Update lines added to D-025, D-039, D-041, and D-050 pointing to the new decisions; timeline now D-040 → D-061 |
