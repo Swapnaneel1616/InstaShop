@@ -59,7 +59,7 @@ flowchart TD
   P2["Nov 24 – Dec 4 · Phase 2 gateway + hybrid auth<br/>D-019 → D-022"]
   P3["Dec 8 · Phase 3 catalog-service<br/>D-023 → D-025"]
   P3b["Dec 10–11 · Product redefined + architecture locked<br/>D-026 → D-039"]
-  P3c["Dec 14–22 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-065"]
+  P3c["Dec 14–23 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-068"]
   P4["Next · Phase 4 user-service"]
 
   P0 --> P1 --> P2 --> P3 --> P3b --> P3c --> P4
@@ -307,10 +307,11 @@ flowchart TD
 - **Update (2026-12-20 03:03):** A hardening review added D-053 → D-061. Phase 3c is complete once D-051, D-052, and D-053 → D-059 are implemented; D-060 and D-061 can follow before deployment.
 - **Update (2026-12-22 01:57):** D-051 and D-053 → D-059 implemented; D-062 (gateway) and D-064 implemented. Remaining for Phase 3c: D-062/D-063 in auth, then the catalog cache (D-042, D-052).
 - **Update (2026-12-22 02:03):** D-062/D-063 implemented in auth (testing deferred). Remaining for Phase 3c: the catalog cache (D-042, D-052) and the deferred Redis-outage tests for gateway and auth.
+- **Update (2026-12-23 19:56):** Catalog cache implemented (D-042, D-052, D-066, D-067). Phase 3c code is complete. Still open: the deferred Redis tests for gateway, auth, and catalog. D-060 and D-061 stay deferred until before deployment. Phase 4 (user-service) is next.
 
 ---
 
-### Phase 3c — Redis hardening (Dec 14–20, 2026)
+### Phase 3c — Redis hardening (Dec 14–23, 2026)
 
 #### D-040 — Login brute-force protection
 - **Date:** 2026-12-14
@@ -333,6 +334,7 @@ flowchart TD
 - **Decision:** Cache `catalog:stores:active` and `catalog:store:{id}:products` in Redis with a 30–60 second expiry; load from Postgres on a miss; clear on admin writes.
 - **Status:** Planned (next)
 - **Update (2026-12-20 02:42):** Now that listings are paginated, sorted, and filtered, the cache keys are refined by D-052.
+- **Update (2026-12-23 19:56):** Implemented. `CatalogService` reads Redis first for the store list, a single store, and a store's products, and loads from Postgres on a miss. TTL is 60 seconds (`app.cache.ttl-seconds`). Keys are the ones defined in D-052 and D-066. Clearing keys on admin writes stays **Planned**, because catalog has no admin write endpoints yet; until then a change can take up to 60 seconds to appear. Now **implemented (testing pending)**.
 
 #### D-043 — Optional instant access-token revocation
 - **Date:** 2026-12-20
@@ -402,6 +404,7 @@ flowchart TD
 - **Why:** Failing open (D-045) only helps if a Redis outage is detected quickly; default timeouts would make every request hang first.
 - **Status:** Planned (not yet in the yaml files)
 - **Update (2026-12-21 23:55):** `timeout: 500ms` and `connect-timeout: 500ms` added to both yaml files; now **Accepted (implemented)**. Paired with the circuit breaker in D-062.
+- **Update (2026-12-23 19:56):** The same 500ms `timeout` and `connect-timeout` are now also in the catalog yaml.
 
 #### D-052 — Catalog cache keys include filters, sort, and page
 - **Date:** 2026-12-20 02:42 (UTC-5)
@@ -409,6 +412,7 @@ flowchart TD
 - **Decision:** The product listing cache key contains every input that changes the result: store ID, normalised filters, sort, page, and size (for example `catalog:store:{id}:products:{category}:{min}:{max}:{q}:{sort}:{page}:{size}`), with a 30–60 second expiry.
 - **Why:** A key without these parts would return the wrong page or the wrong filter results. Normalising input first (D-049) lets equivalent requests share one entry.
 - **Status:** Planned (next). Refines D-042.
+- **Update (2026-12-23 19:56):** Implemented in `CatalogCache.productsKey`. The key uses the normalised category and search text, prices with trailing zeros stripped (`10`, `10.0`, and `10.00` share one key), and the capped page size. `:` and `%` inside filter text are escaped so two different filter combinations cannot produce the same key. TTL is 60 seconds. Now **implemented (testing pending)**.
 
 #### D-053 — Rate-limit by the real connection address, not a client header
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -495,6 +499,7 @@ flowchart TD
 - **Future:** Replace the hand-written breaker with Resilience4j `CircuitBreaker` (D-038) for metrics and configuration; same behaviour.
 - **Status:** Gateway **implemented** (`IpRateLimitService`, verified with `mvnw compile` at 2026-12-22 01:29). Auth **in progress** (with D-063).
 - **Update (2026-12-22 02:03):** Auth `LoginRateLimitService` now has the same 30-second `redisRetryAt` breaker; auth part **implemented (testing pending)**.
+- **Update (2026-12-23 19:56):** Catalog `CatalogCache` uses the same 30-second breaker. A failed cache read is treated as a miss and the request reads Postgres; a failed write is skipped. Catalog part **implemented (testing pending)**.
 
 #### D-063 — Auth login limits fall back to in-memory counters when Redis is down
 - **Date:** 2026-12-22 01:53 (UTC-5)
@@ -514,6 +519,7 @@ flowchart TD
 - **Rule:** Only disable a dependency's health check once the service truly works without it.
 - **Status:** Implemented in both yaml files (2026-12-22 01:56). **Caution:** auth's flag is already set but D-063 is not finished, so with Redis down auth would report UP while logins fail — complete D-063 promptly.
 - **Update (2026-12-22 02:03):** Caution resolved — D-063 is implemented, so auth now serves logins without Redis and reporting UP is accurate.
+- **Update (2026-12-23 19:56):** Catalog yaml now sets `management.health.redis.enabled: false`. Catalog serves every request from Postgres when Redis is down, so reporting UP is accurate.
 
 #### D-065 — When circuit breakers and Nginx arrive
 - **Date:** 2026-12-22 00:09 (UTC-5)
@@ -521,6 +527,31 @@ flowchart TD
 - **Decision:** Resilience4j (circuit breakers, retries, bulkheads, D-038) is added in **Phase 5** with the first service-to-service call (cart → catalog over gRPC). Nginx (D-019, D-037) is added in **Phase 12**, when multiple gateway instances run behind it. Until then, Redis is the only shared dependency on the request path and is protected by D-062.
 - **Why:** Circuit breakers protect calls between services, and none exist yet. Nginx balances traffic across several gateways and terminates TLS; with one local gateway it would only add a hop.
 - **Status:** Accepted (reconfirms D-019, D-037, D-038)
+
+#### D-066 — Cache keys cover the store list and each store, not only products
+- **Date:** 2026-12-23 02:47 (UTC-5)
+- **After:** D-052
+- **Decision:** Three key shapes: `catalog:stores:{page}:{size}` for the store list, `catalog:store:{id}` for one store, and `catalog:store:{id}:products:{category}:{min}:{max}:{q}:{sort}:{page}:{size}` for products. Keys use the page size after capping, so `size=0` (which becomes 20) and `size=20` share one entry.
+- **Why:** D-042 named only two keys, but the store list is paginated and a single store is its own endpoint. Every input that changes a response must be in its key, or one request can be answered with another request's result.
+- **Status:** Implemented (testing pending)
+
+#### D-067 — The cache stores the response, checks the store first, and never stores errors
+- **Date:** 2026-12-23 02:47 (UTC-5)
+- **After:** D-066
+- **Decision:**
+  - Redis holds the JSON of the response the client receives (`CachedPage`, `CachedStoreProduct`, `StoreResponse`), not database rows. Cache-only DTOs are used because the API DTOs use `@Builder`, which removes the empty constructor Jackson needs to read JSON back.
+  - Validation (400) and the active-store check (404) run before the cache is read. A 400 or 404 is never written to Redis.
+  - An entry that cannot be read back is deleted and treated as a miss.
+- **Why:** A cache hit then skips the query, the mapping, and building the JSON. Checking the store first means a store that was just deactivated returns 404 for its products immediately, instead of serving cached products for up to 60 seconds. Caching an error would keep returning it after the underlying problem was fixed.
+- **Known limit:** `GET /stores/{id}` returns a cached store without asking the database, so a store deactivated in the last 60 seconds can still be opened by its ID until the entry expires. Its products return 404 immediately. Admin writes will clear the key later (D-042).
+- **Status:** Implemented (testing pending)
+
+#### D-068 — Checkout will not use the catalog cache for prices
+- **Date:** 2026-12-23 19:56 (UTC-5)
+- **After:** D-067
+- **Decision:** The catalog cache serves browsing only. Cart and checkout read the current price and availability from Postgres (catalog, over gRPC once Phase 5 exists), never from a cached page.
+- **Why:** A cached price can be up to 60 seconds old. Showing a slightly old price while browsing is acceptable; charging the wrong price is not (D-006).
+- **Status:** Accepted. Applies when cart and order are built (Phases 5 and 6).
 
 ---
 
@@ -533,7 +564,7 @@ flowchart TB
   Client["Client / Postman"]
   GW["api-gateway :8080<br/>JWT verify · IP rate limit"]
   AUTH["auth-service :8081<br/>login · Google · refresh · roles"]
-  CAT["catalog-service :8082<br/>stores · products · prices<br/>pagination · sort · filter"]
+  CAT["catalog-service :8082<br/>stores · products · prices<br/>pagination · sort · filter · Redis cache"]
   ADB[("Neon auth_db")]
   CDB[("Neon catalog_db")]
   R[("Redis")]
@@ -547,7 +578,7 @@ flowchart TB
   AUTH -.->|"auth:login:*"| R
   AUTH --> G
   CAT --> CDB
-  CAT -.->|"cache (next)"| R
+  CAT -.->|"catalog:* (60s)"| R
 ```
 
 ### 4.2 Target system
@@ -684,7 +715,7 @@ flowchart TD
 | 2 | api-gateway | Done |
 | 3 | catalog-service | Done |
 | 3b | Roles, InstaShop seed data | Done |
-| 3c | Redis on auth / gateway / catalog | In progress |
+| 3c | Redis on auth / gateway / catalog | Code done; Redis tests pending |
 | 4 | user-service (profile, addresses) | Next |
 | 5 | cart-service + first gRPC (cart → catalog) | Planned |
 | 6 | order + payment (idempotent checkout) | Planned |
@@ -714,3 +745,6 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-22 01:57 | Added D-062 (Redis circuit breaker, never 500), D-063 (auth in-memory fallback), D-064 (Redis out of health checks), D-065 (Resilience4j in Phase 5, Nginx in Phase 12) |
 | 2026-12-22 01:57 | D-039 Update line with remaining Phase 3c work; timeline now Dec 14–22, D-040 → D-065 |
 | 2026-12-22 02:03 | D-062 (auth) and D-063 marked implemented, testing pending; D-064 caution resolved; D-039 remaining work updated |
+| 2026-12-23 19:56 | D-042 and D-052 marked implemented (testing pending); D-051, D-062, and D-064 extended to catalog; D-039 updated |
+| 2026-12-23 19:56 | Added D-066 (cache keys for the store list and each store), D-067 (cache the response, check the store first, never cache errors), D-068 (checkout reads live prices, not the cache) |
+| 2026-12-23 19:56 | Timeline now Dec 14–23, D-040 → D-068; "System today" shows the catalog cache; build order 3c marked code done, tests pending |
