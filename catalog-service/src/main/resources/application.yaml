@@ -12,6 +12,13 @@ spring:
     password: ${DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
 
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms
+      connect-timeout: 500ms
+
   jpa:
     hibernate:
       ddl-auto: update
@@ -21,8 +28,15 @@ spring:
       hibernate:
         format_sql: true
 
+app:
+  cache:
+    ttl-seconds: 60
+
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+  health:
+    redis:
+      enabled: false
