@@ -1,5 +1,8 @@
 package com.instashop.catalog_service.service;
 
+import com.instashop.catalog_service.cache.CatalogCache;
+import com.instashop.catalog_service.dto.CachedPage;
+import com.instashop.catalog_service.dto.CachedStoreProduct;
 import com.instashop.catalog_service.dto.PageResponse;
 import com.instashop.catalog_service.dto.ProductFilter;
 import com.instashop.catalog_service.dto.ProductSort;
@@ -20,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -34,48 +38,86 @@ public class CatalogService {
 
     private final StoreRepository storeRepository;
     private final StoreProductRepository storeProductRepository;
+    private final CatalogCache cache;
 
     @Transactional(readOnly = true)
     public PageResponse<StoreResponse> listStores(int page, int size) {
-        Page<Store> stores = storeRepository.findByActiveTrue(
-                pageRequest(page, size, Sort.by("name", "id")));
+        Pageable pageable = pageRequest(page, size, Sort.by("name", "id"));
+        String key = cache.storesKey(pageable.getPageNumber(), pageable.getPageSize());
 
+        Optional<CachedPage<StoreResponse>> cached = cache.getStores(key);
+        if (cached.isPresent()) {
+            return cached.get().toPageResponse();
+        }
+
+        Page<Store> stores = storeRepository.findByActiveTrue(pageable);
         List<StoreResponse> items = stores.getContent().stream()
                 .map(this::toStoreResponse)
                 .toList();
 
-        return PageResponse.of(stores, items);
+        PageResponse<StoreResponse> response = PageResponse.of(stores, items);
+        cache.putStores(key, CachedPage.from(response));
+        return response;
     }
 
     @Transactional(readOnly = true)
     public StoreResponse getStore(UUID storeId) {
+        String key = cache.storeKey(storeId);
+        Optional<StoreResponse> cached = cache.getStore(key);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
         Store store = storeRepository.findByIdAndActiveTrue(storeId)
                 .orElseThrow(() -> new ApiException("Store not found", HttpStatus.NOT_FOUND));
-        return toStoreResponse(store);
+        StoreResponse response = toStoreResponse(store);
+        cache.putStore(key, response);
+        return response;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<StoreProductResponse> listProductsForStore(
             UUID storeId, ProductFilter filter, ProductSort sort, int page, int size) {
 
+        validatePriceRange(filter);
+        String category = normalize(filter.category(), "category");
+        String q = normalize(filter.q(), "q");
+        Pageable pageable = pageRequest(page, size, sort.toSort());
+
         if (!storeRepository.existsByIdAndActiveTrue(storeId)) {
             throw new ApiException("Store not found", HttpStatus.NOT_FOUND);
         }
-        validatePriceRange(filter);
 
-        String category = normalize(filter.category(), "category");
-        String q = normalize(filter.q(), "q");
+        String key = cache.productsKey(storeId, category, filter.minPrice(), filter.maxPrice(), q,
+                sort, pageable.getPageNumber(), pageable.getPageSize());
+        Optional<CachedPage<CachedStoreProduct>> cached = cache.getProducts(key);
+        if (cached.isPresent()) {
+            CachedPage<CachedStoreProduct> cachedPage = cached.get();
+            List<StoreProductResponse> items = cachedPage.getItems().stream()
+                    .map(CachedStoreProduct::toResponse)
+                    .toList();
+            return new PageResponse<>(items, cachedPage.getPage(), cachedPage.getSize(),
+                    cachedPage.getTotalElements(), cachedPage.getTotalPages(), cachedPage.isHasNext());
+        }
+
         String namePattern = q == null ? null : "%" + escapeLike(q) + "%";
-
         Page<StoreProductResponse> result = storeProductRepository.searchStoreProducts(
-                storeId,
-                category,
-                filter.minPrice(),
-                filter.maxPrice(),
-                namePattern,
-                pageRequest(page, size, sort.toSort()));
+                storeId, category, filter.minPrice(), filter.maxPrice(), namePattern, pageable);
 
-        return PageResponse.of(result, result.getContent());
+        PageResponse<StoreProductResponse> response = PageResponse.of(result, result.getContent());
+
+        List<CachedStoreProduct> cachedItems = response.getItems().stream()
+                .map(CachedStoreProduct::from)
+                .toList();
+        CachedPage<CachedStoreProduct> toCache = new CachedPage<>(
+                cachedItems,
+                response.getPage(),
+                response.getSize(),
+                response.getTotalElements(),
+                response.getTotalPages(),
+                response.isHasNext());
+        cache.putProducts(key, toCache);
+        return response;
     }
 
     private Pageable pageRequest(int page, int size, Sort sort) {

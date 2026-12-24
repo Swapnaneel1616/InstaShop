@@ -30,4 +30,10 @@ public class PageResponse<T> {
                 source.hasNext()
         );
     }
+
+    public PageResponse<T> withItems(List<T> newItems) {
+        return new PageResponse<>(newItems, page, size, totalElements, totalPages, hasNext);
+    }
+
+
 }
