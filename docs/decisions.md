@@ -308,6 +308,7 @@ flowchart TD
 - **Update (2026-12-22 01:57):** D-051 and D-053 → D-059 implemented; D-062 (gateway) and D-064 implemented. Remaining for Phase 3c: D-062/D-063 in auth, then the catalog cache (D-042, D-052).
 - **Update (2026-12-22 02:03):** D-062/D-063 implemented in auth (testing deferred). Remaining for Phase 3c: the catalog cache (D-042, D-052) and the deferred Redis-outage tests for gateway and auth.
 - **Update (2026-12-23 19:56):** Catalog cache implemented (D-042, D-052, D-066, D-067). Phase 3c code is complete. Still open: the deferred Redis tests for gateway, auth, and catalog. D-060 and D-061 stay deferred until before deployment. Phase 4 (user-service) is next.
+- **Update (2026-12-23 20:33):** Testing passed, confirmed by the developer. Verified: store list, sort, search, and filters; a repeated request is served from Redis (a product cache hit runs only the active-store check, with no product query); Redis stopped leaves browsing and login working. Phase 3c is **Done**. D-060 and D-061 stay deferred until before deployment.
 
 ---
 
@@ -335,6 +336,7 @@ flowchart TD
 - **Status:** Planned (next)
 - **Update (2026-12-20 02:42):** Now that listings are paginated, sorted, and filtered, the cache keys are refined by D-052.
 - **Update (2026-12-23 19:56):** Implemented. `CatalogService` reads Redis first for the store list, a single store, and a store's products, and loads from Postgres on a miss. TTL is 60 seconds (`app.cache.ttl-seconds`). Keys are the ones defined in D-052 and D-066. Clearing keys on admin writes stays **Planned**, because catalog has no admin write endpoints yet; until then a change can take up to 60 seconds to appear. Now **implemented (testing pending)**.
+- **Update (2026-12-23 20:33):** Verified. A repeated store-list, store, or product request is returned from Redis; the catalog log shows no product query on the second call. Now **implemented and verified**.
 
 #### D-043 — Optional instant access-token revocation
 - **Date:** 2026-12-20
@@ -413,6 +415,7 @@ flowchart TD
 - **Why:** A key without these parts would return the wrong page or the wrong filter results. Normalising input first (D-049) lets equivalent requests share one entry.
 - **Status:** Planned (next). Refines D-042.
 - **Update (2026-12-23 19:56):** Implemented in `CatalogCache.productsKey`. The key uses the normalised category and search text, prices with trailing zeros stripped (`10`, `10.0`, and `10.00` share one key), and the capped page size. `:` and `%` inside filter text are escaped so two different filter combinations cannot produce the same key. TTL is 60 seconds. Now **implemented (testing pending)**.
+- **Update (2026-12-23 20:33):** Verified with `sort=PRICE_DESC` (highest price first) and with searches and filters that correctly return only matching products, or an empty page when nothing matches. Now **implemented and verified**.
 
 #### D-053 — Rate-limit by the real connection address, not a client header
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -463,6 +466,7 @@ flowchart TD
 - **Why:** Unbounded text makes every pattern match expensive, unescaped wildcards let `q=%` match everything, and huge numbers such as `1e999999999` can overflow Postgres and surface as 500.
 - **Status:** Planned
 - **Update (2026-12-21 23:55):** Implemented in `CatalogService` (`normalize` length check, `escapeLike`, `checkPrice` with `MAX_PRICE`) and the repository query (`like :namePattern escape '\\'` — Hibernate 6 treats backslash as an escape inside query strings, so the query needs two backslashes, written as four in the Java text block). Now **Accepted (implemented)**.
+- **Update (2026-12-23 20:01):** Correction. On Hibernate 7.4 the four-backslash form failed at startup: `Escape character literals must have exactly a single character, but found: \\`. The query now uses `escape '\\'` (two backslashes in the Java text block, one backslash in the query). Catalog starts, and the SQL log shows `like ? escape '\'`.
 
 #### D-059 — Services are reachable only through the gateway
 - **Date:** 2026-12-20 03:03 (UTC-5)
@@ -500,6 +504,7 @@ flowchart TD
 - **Status:** Gateway **implemented** (`IpRateLimitService`, verified with `mvnw compile` at 2026-12-22 01:29). Auth **in progress** (with D-063).
 - **Update (2026-12-22 02:03):** Auth `LoginRateLimitService` now has the same 30-second `redisRetryAt` breaker; auth part **implemented (testing pending)**.
 - **Update (2026-12-23 19:56):** Catalog `CatalogCache` uses the same 30-second breaker. A failed cache read is treated as a miss and the request reads Postgres; a failed write is skipped. Catalog part **implemented (testing pending)**.
+- **Update (2026-12-23 20:33):** Verified with Redis stopped: browsing and login kept working, and health checks stayed UP. Now **implemented and verified** in gateway, auth, and catalog.
 
 #### D-063 — Auth login limits fall back to in-memory counters when Redis is down
 - **Date:** 2026-12-22 01:53 (UTC-5)
@@ -510,6 +515,7 @@ flowchart TD
 - **Rejected:** Fail closed with 500 (blocks real users); fail open with no limit (brute force during outages).
 - **Status:** In progress — Caffeine dependency added to `auth-service/pom.xml`; the service class is not yet replaced.
 - **Update (2026-12-22 02:03):** `LoginRateLimitService` replaced: constructor injection with `@Value` durations, `localFailures` / `localBlocks` Caffeine caches, every Redis call wrapped, local blocks checked first so an outage-time block lasts its full duration. Now **implemented (testing pending)**. Tests to run with Redis stopped: correct password → 200; 5 wrong passwords → 401, 6th → 429; one warning per 30 seconds in the log.
+- **Update (2026-12-23 20:33):** Verified with Redis stopped. Now **implemented and verified**.
 
 #### D-064 — Redis is excluded from health checks of services that work without it
 - **Date:** 2026-12-22 01:30 (UTC-5)
@@ -534,6 +540,7 @@ flowchart TD
 - **Decision:** Three key shapes: `catalog:stores:{page}:{size}` for the store list, `catalog:store:{id}` for one store, and `catalog:store:{id}:products:{category}:{min}:{max}:{q}:{sort}:{page}:{size}` for products. Keys use the page size after capping, so `size=0` (which becomes 20) and `size=20` share one entry.
 - **Why:** D-042 named only two keys, but the store list is paginated and a single store is its own endpoint. Every input that changes a response must be in its key, or one request can be answered with another request's result.
 - **Status:** Implemented (testing pending)
+- **Update (2026-12-23 20:33):** Verified. Now **implemented and verified**.
 
 #### D-067 — The cache stores the response, checks the store first, and never stores errors
 - **Date:** 2026-12-23 02:47 (UTC-5)
@@ -545,6 +552,7 @@ flowchart TD
 - **Why:** A cache hit then skips the query, the mapping, and building the JSON. Checking the store first means a store that was just deactivated returns 404 for its products immediately, instead of serving cached products for up to 60 seconds. Caching an error would keep returning it after the underlying problem was fixed.
 - **Known limit:** `GET /stores/{id}` returns a cached store without asking the database, so a store deactivated in the last 60 seconds can still be opened by its ID until the entry expires. Its products return 404 immediately. Admin writes will clear the key later (D-042).
 - **Status:** Implemented (testing pending)
+- **Update (2026-12-23 20:33):** Verified. A repeated product request runs only the active-store check and no product query. Now **implemented and verified**.
 
 #### D-068 — Checkout will not use the catalog cache for prices
 - **Date:** 2026-12-23 19:56 (UTC-5)
@@ -715,7 +723,7 @@ flowchart TD
 | 2 | api-gateway | Done |
 | 3 | catalog-service | Done |
 | 3b | Roles, InstaShop seed data | Done |
-| 3c | Redis on auth / gateway / catalog | Code done; Redis tests pending |
+| 3c | Redis on auth / gateway / catalog | Done |
 | 4 | user-service (profile, addresses) | Next |
 | 5 | cart-service + first gRPC (cart → catalog) | Planned |
 | 6 | order + payment (idempotent checkout) | Planned |
@@ -748,3 +756,5 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-23 19:56 | D-042 and D-052 marked implemented (testing pending); D-051, D-062, and D-064 extended to catalog; D-039 updated |
 | 2026-12-23 19:56 | Added D-066 (cache keys for the store list and each store), D-067 (cache the response, check the store first, never cache errors), D-068 (checkout reads live prices, not the cache) |
 | 2026-12-23 19:56 | Timeline now Dec 14–23, D-040 → D-068; "System today" shows the catalog cache; build order 3c marked code done, tests pending |
+| 2026-12-23 20:33 | Testing confirmed. D-042, D-052, D-062, D-063, D-066, and D-067 marked implemented and verified; D-039 and build order mark Phase 3c Done |
+| 2026-12-23 20:33 | D-058 correction: Hibernate 7 needs `escape '\\'` (two backslashes in the Java text block), not four |

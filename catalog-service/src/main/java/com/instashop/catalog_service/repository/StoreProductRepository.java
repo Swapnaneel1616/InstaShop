@@ -29,7 +29,7 @@ public interface StoreProductRepository extends JpaRepository<StoreProduct, UUID
               and (:category is null or lower(p.category) = :category)
               and (:minPrice is null or sp.price >= :minPrice)
               and (:maxPrice is null or sp.price <= :maxPrice)
-              and (:namePattern is null or lower(p.name) like :namePattern escape '\\\\')
+              and (:namePattern is null or lower(p.name) like :namePattern escape '\\')
             """,
             countQuery = """
             select count(sp)
@@ -40,7 +40,7 @@ public interface StoreProductRepository extends JpaRepository<StoreProduct, UUID
               and (:category is null or lower(p.category) = :category)
               and (:minPrice is null or sp.price >= :minPrice)
               and (:maxPrice is null or sp.price <= :maxPrice)
-              and (:namePattern is null or lower(p.name) like :namePattern escape '\\\\')
+              and (:namePattern is null or lower(p.name) like :namePattern escape '\\')
             """
     )
     Page<StoreProductResponse> searchStoreProducts(
