@@ -60,7 +60,7 @@ flowchart TD
   P3["Dec 8 · Phase 3 catalog-service<br/>D-023 → D-025"]
   P3b["Dec 10–11 · Product redefined + architecture locked<br/>D-026 → D-039"]
   P3c["Dec 14–23 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-068"]
-  P4["Next · Phase 4 user-service"]
+  P4["Dec 23–29 · Phase 4 user-service (in progress)<br/>D-069 → D-077"]
 
   P0 --> P1 --> P2 --> P3 --> P3b --> P3c --> P4
 ```
@@ -563,6 +563,74 @@ flowchart TD
 
 ---
 
+### Phase 4 — user-service (Dec 23–29, 2026)
+
+#### D-069 — user-service owns customer profiles and delivery addresses
+- **Date:** 2026-12-23 20:34 (UTC-5)
+- **After:** D-068
+- **Decision:** user-service runs on port 8083, binds to `127.0.0.1` in development (D-059), and owns the Neon database `user_db`. Login, password, and role data stay in auth-service.
+- **Why:** Keeps identity and customer data in separate services with their own databases (D-031).
+- **Status:** Accepted (implemented, started successfully 2026-12-27 22:25)
+- **Note:** Created on Spring Boot 4.2.1; the other services use 4.1.x.
+
+#### D-070 — user-service verifies the JWT itself
+- **Date:** 2026-12-27 22:26 (UTC-5)
+- **After:** D-069
+- **Decision:** user-service validates the HS256 access token with the shared `JWT_SECRET`, using the same decoder setup as the gateway. Only `/actuator/health` and `/actuator/info` are public.
+- **Why:** A request that reaches the service without passing through the gateway still needs a valid login. The check stays stateless (D-022).
+- **Status:** Accepted (implemented, 401 without a token confirmed 2026-12-27 22:32)
+
+#### D-071 — Identity comes only from the token
+- **Date:** 2026-12-27 22:26 (UTC-5)
+- **After:** D-070
+- **Decision:** The user ID is read from the JWT subject and the email from the `email` claim. Endpoints use `/api/v1/users/me/...`, and request bodies accept neither a user ID nor an email.
+- **Why:** A customer cannot read or change another customer's data by sending someone else's ID.
+- **Status:** Accepted (implemented, testing pending)
+
+#### D-072 — Separate profile and address tables
+- **Date:** 2026-12-27 22:33 (UTC-5)
+- **After:** D-071
+- **Decision:** `user_profiles` uses auth-service's user UUID as its primary key and stores name and phone. `addresses` stores label, lines, city, state, postal code, country, and a default flag, linked by `user_id` with an index on it.
+- **Why:** One profile per user and several addresses per user fit separate tables. The index keeps each user's address lookup fast as the table grows.
+- **Status:** Accepted (implemented, testing pending)
+
+#### D-073 — Profiles are created on first use
+- **Date:** 2026-12-29 00:59 (UTC-5)
+- **After:** D-072
+- **Decision:** `GET /api/v1/users/me` and `PUT /api/v1/users/me` create the profile if it is missing, using `insert ... on conflict (user_id) do nothing`. The starting name is the part of the email before `@`.
+- **Why:** Registering in auth-service does not need a call to user-service. If two first requests arrive together, only one profile is created and both requests succeed.
+- **Status:** Accepted (implemented, testing pending)
+
+#### D-074 — Profile updates are validated and replace the editable fields
+- **Date:** 2026-12-29 00:59 (UTC-5)
+- **After:** D-073
+- **Decision:** `PUT /api/v1/users/me` requires a name and accepts an optional phone number with a checked format. Leaving the phone out clears it.
+- **Why:** Input is rejected before it reaches the database, and PUT has a predictable full-replacement meaning.
+- **Status:** Accepted (implemented, testing pending)
+
+#### D-075 — Clear 400 responses for invalid request bodies
+- **Date:** 2026-12-29 00:59 (UTC-5)
+- **After:** D-074
+- **Decision:** user-service returns the standard `ApiError` (D-017). Validation errors list each invalid field, and a missing or malformed JSON body returns 400 through its own handler.
+- **Why:** Clients can see exactly what to fix, and request-body mistakes are reported as client errors.
+- **Status:** Accepted (implemented, testing pending)
+
+#### D-076 — Address rules
+- **Date:** 2026-12-27 22:33 (UTC-5)
+- **After:** D-072
+- **Decision:** Addresses can be listed, added, updated, deleted, and set as default. Every lookup includes the caller's user ID (`findByIdAndUserId`), so another customer's address returns 404. Each user has one default address and at most 10 addresses.
+- **Why:** Addresses stay private to their owner, checkout has one clear delivery address to start from, and storage per user is bounded.
+- **Status:** In progress. The table and repository exist; the address endpoints are next.
+
+#### D-077 — user-service is exposed through the gateway
+- **Date:** 2026-12-27 22:33 (UTC-5)
+- **After:** D-076
+- **Decision:** The gateway forwards `/api/v1/users/**` to `http://127.0.0.1:8083`. The existing rule that every non-public path requires a login covers it.
+- **Why:** Clients keep one entry point (D-020), and user-service traffic also passes the gateway rate limit.
+- **Status:** Planned
+
+---
+
 ## 4. Flows that follow from these decisions
 
 ### 4.1 System today (built)
@@ -587,6 +655,10 @@ flowchart TB
   AUTH --> G
   CAT --> CDB
   CAT -.->|"catalog:* (60s)"| R
+  USER["user-service :8083<br/>profiles · addresses (next)"]
+  UDB[("Neon user_db")]
+  Client -.->|"direct in dev;<br/>/api/v1/users/** via gateway planned"| USER
+  USER --> UDB
 ```
 
 ### 4.2 Target system
@@ -724,7 +796,7 @@ flowchart TD
 | 3 | catalog-service | Done |
 | 3b | Roles, InstaShop seed data | Done |
 | 3c | Redis on auth / gateway / catalog | Done |
-| 4 | user-service (profile, addresses) | Next |
+| 4 | user-service (profile, addresses) | In progress |
 | 5 | cart-service + first gRPC (cart → catalog) | Planned |
 | 6 | order + payment (idempotent checkout) | Planned |
 | 7 | Kafka + notification-service | Planned |
@@ -758,3 +830,5 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-23 19:56 | Timeline now Dec 14–23, D-040 → D-068; "System today" shows the catalog cache; build order 3c marked code done, tests pending |
 | 2026-12-23 20:33 | Testing confirmed. D-042, D-052, D-062, D-063, D-066, and D-067 marked implemented and verified; D-039 and build order mark Phase 3c Done |
 | 2026-12-23 20:33 | D-058 correction: Hibernate 7 needs `escape '\\'` (two backslashes in the Java text block), not four |
+| 2026-12-29 01:30 | Added Phase 4 decisions D-069 → D-077 (user-service, JWT check, token identity, profile and address tables, profile on first use, profile updates, request-body errors, address rules, gateway route) |
+| 2026-12-29 01:30 | Timeline and build order mark Phase 4 in progress; "System today" includes user-service |
