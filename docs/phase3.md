@@ -276,7 +276,7 @@ Invalidate (or short TTL) when admin catalog writes exist.
 ## 10. Next
 
 **Phase 3c (next infra):** Valkey — catalog cache + auth/gateway RL.  
-**Phase 4:** `user-service` — profile + addresses (`user_db`), REST via gateway, JWT required.  
+**Phase 4 (in progress):** [`phase4.md`](phase4.md) — `user-service` — profile + addresses (`user_db`), REST via gateway, JWT required.  
 **Phase 5:** cart + Valkey carts + **gRPC → catalog**.  
 
 Architecture law: [`architecture-decisions.md`](architecture-decisions.md).  

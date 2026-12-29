@@ -2,7 +2,7 @@
 
 **Purpose:** Chronological record of every product and technical decision, why it was made, and whether it still holds.  
 **Current rules:** [`architecture-decisions.md`](architecture-decisions.md) is the source of truth for how the system must be built today.  
-**Related:** [`../README.md`](../README.md) · [`phase1.md`](phase1.md) · [`phase2.md`](phase2.md) · [`phase3.md`](phase3.md)
+**Related:** [`../README.md`](../README.md) · [`phase1.md`](phase1.md) · [`phase2.md`](phase2.md) · [`phase3.md`](phase3.md) · [`phase4.md`](phase4.md)
 
 **Status values:** Accepted · Superseded (replaced by a later decision) · Planned (decided, not yet implemented) · In progress
 
@@ -832,3 +832,4 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-23 20:33 | D-058 correction: Hibernate 7 needs `escape '\\'` (two backslashes in the Java text block), not four |
 | 2026-12-29 01:30 | Added Phase 4 decisions D-069 → D-077 (user-service, JWT check, token identity, profile and address tables, profile on first use, profile updates, request-body errors, address rules, gateway route) |
 | 2026-12-29 01:30 | Timeline and build order mark Phase 4 in progress; "System today" includes user-service |
+| 2026-12-29 01:31 | Linked the new `phase4.md` |

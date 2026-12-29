@@ -2,7 +2,7 @@
 
 **Status:** Accepted (locked for the project)  
 **Audience:** ~1M-user production design; open-source–first  
-**Related:** [`../README.md`](../README.md), [`phase1.md`](phase1.md), [`phase2.md`](phase2.md), [`phase3.md`](phase3.md)
+**Related:** [`../README.md`](../README.md), [`phase1.md`](phase1.md), [`phase2.md`](phase2.md), [`phase3.md`](phase3.md), [`phase4.md`](phase4.md)
 
 These decisions are **fixed**. Implement them **as each phase needs them** — do not reopen casually.
 
