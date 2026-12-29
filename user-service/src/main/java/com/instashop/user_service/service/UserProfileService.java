@@ -26,6 +26,7 @@ public class UserProfileService {
         UserProfile profile = loadOrCreate(userId , email);
         profile.setName(request.getName().trim());
         profile.setPhone(request.getPhone() == null ? null : request.getPhone().trim());
+        profileRepository.saveAndFlush(profile);
         return toResponse(profile , email);
     }
 
