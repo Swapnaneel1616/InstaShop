@@ -60,7 +60,7 @@ flowchart TD
   P3["Dec 8 · Phase 3 catalog-service<br/>D-023 → D-025"]
   P3b["Dec 10–11 · Product redefined + architecture locked<br/>D-026 → D-039"]
   P3c["Dec 14–23 · Phase 3c Redis hardening + catalog queries<br/>D-040 → D-068"]
-  P4["Dec 23–29 · Phase 4 user-service (in progress)<br/>D-069 → D-077"]
+  P4["Dec 23–30 · Phase 4 user-service (code done, tests pending)<br/>D-069 → D-079"]
 
   P0 --> P1 --> P2 --> P3 --> P3b --> P3c --> P4
 ```
@@ -251,6 +251,7 @@ flowchart TD
 - **Date:** 2026-12-11
 - **Decision:** api-gateway, auth, rider-auth, user, rider, catalog, search, cart, order, payment, refund, delivery, notification, plus admin APIs and an optional GraphQL BFF.
 - **Status:** Accepted (auth, gateway, catalog built; others Planned)
+- **Update (2026-12-30 18:03):** user-service is also built (testing pending).
 
 #### D-031 — PostgreSQL database per service (including orders)
 - **Date:** 2026-12-11
@@ -563,7 +564,7 @@ flowchart TD
 
 ---
 
-### Phase 4 — user-service (Dec 23–29, 2026)
+### Phase 4 — user-service (Dec 23–30, 2026)
 
 #### D-069 — user-service owns customer profiles and delivery addresses
 - **Date:** 2026-12-23 20:34 (UTC-5)
@@ -600,6 +601,7 @@ flowchart TD
 - **Decision:** `GET /api/v1/users/me` and `PUT /api/v1/users/me` create the profile if it is missing, using `insert ... on conflict (user_id) do nothing`. The starting name is the part of the email before `@`.
 - **Why:** Registering in auth-service does not need a call to user-service. If two first requests arrive together, only one profile is created and both requests succeed.
 - **Status:** Accepted (implemented, testing pending)
+- **Update (2026-12-30 18:03):** Address writes also create the profile if it is missing, because they lock that row (D-079).
 
 #### D-074 — Profile updates are validated and replace the editable fields
 - **Date:** 2026-12-29 00:59 (UTC-5)
@@ -607,6 +609,7 @@ flowchart TD
 - **Decision:** `PUT /api/v1/users/me` requires a name and accepts an optional phone number with a checked format. Leaving the phone out clears it.
 - **Why:** Input is rejected before it reaches the database, and PUT has a predictable full-replacement meaning.
 - **Status:** Accepted (implemented, testing pending)
+- **Update (2026-12-30 18:03):** `UserProfileService.update` calls `saveAndFlush` before building the response, so the response carries the new `updatedAt`.
 
 #### D-075 — Clear 400 responses for invalid request bodies
 - **Date:** 2026-12-29 00:59 (UTC-5)
@@ -621,6 +624,7 @@ flowchart TD
 - **Decision:** Addresses can be listed, added, updated, deleted, and set as default. Every lookup includes the caller's user ID (`findByIdAndUserId`), so another customer's address returns 404. Each user has one default address and at most 10 addresses.
 - **Why:** Addresses stay private to their owner, checkout has one clear delivery address to start from, and storage per user is bounded.
 - **Status:** In progress. The table and repository exist; the address endpoints are next.
+- **Update (2026-12-30 18:03):** Implemented in `AddressController`, `AddressService`, `AddressRequest`, and `AddressResponse`. Default-address and limit behaviour is defined in D-078, and concurrency protection in D-079. Now **Accepted (implemented, testing pending)**.
 
 #### D-077 — user-service is exposed through the gateway
 - **Date:** 2026-12-27 22:33 (UTC-5)
@@ -628,6 +632,29 @@ flowchart TD
 - **Decision:** The gateway forwards `/api/v1/users/**` to `http://127.0.0.1:8083`. The existing rule that every non-public path requires a login covers it.
 - **Why:** Clients keep one entry point (D-020), and user-service traffic also passes the gateway rate limit.
 - **Status:** Planned
+- **Update (2026-12-30 18:03):** The `user-service` route is in the gateway's `application.yaml`. Phase 4 code is complete. Now **Accepted (implemented, testing pending)**.
+
+#### D-078 — Default address lifecycle and address limit response
+- **Date:** 2026-12-30 17:57 (UTC-5)
+- **After:** D-076
+- **Decision:**
+  - A user's first address becomes the default automatically. Later addresses start as non-default.
+  - The default changes only through `PUT /api/v1/users/me/addresses/{id}/default`, which clears the flag on every other address of that user. The request body for adding or updating an address has no default flag.
+  - Deleting the default address makes the oldest remaining address the default.
+  - Adding an 11th address returns 409 Conflict.
+  - Addresses are listed oldest first. Text is trimmed, and a blank or omitted `line2` or `state` is stored as empty.
+  - Adding returns 201, deleting returns 204, and an address ID that is not a UUID returns 400.
+- **Why:** Whenever a user has any address, exactly one is the default, so checkout always has a delivery address to start from. A separate endpoint keeps ordinary edits from changing the default by accident. 409 says the request is valid but conflicts with the user's current state.
+- **Status:** Accepted (implemented, testing pending). Refines D-076.
+
+#### D-079 — Address writes are serialised per user with a pessimistic lock
+- **Date:** 2026-12-30 17:26 (UTC-5)
+- **After:** D-076
+- **Decision:** Every address write (add, update, delete, set default) first locks the caller's `user_profiles` row with `PESSIMISTIC_WRITE` (`UserProfileRepository.lockByUserId`). `UserProfileService.lockUser` creates the profile if it is missing and uses `Propagation.MANDATORY`, so it runs only inside the caller's transaction. The lock is released when that transaction commits or rolls back. Listing addresses takes no lock.
+- **Why:** The 10-address limit and the single-default rule span several rows. Without a lock, two simultaneous requests could both count 9 addresses and both insert, or both create a default (D-005). Each user has exactly one profile row, even before saving any address. Only requests from the same user wait for each other.
+- **Rejected alternative:** Locking the address rows themselves. A new user has no rows to lock, and existing row locks do not stop a new row from being inserted.
+- **Future:** A partial unique index on `addresses (user_id) where default_address` can enforce one default in the database once Flyway is in place (D-060). `makeDefault` would then need to clear and flush the old default before setting the new one.
+- **Status:** Accepted (implemented, testing pending)
 
 ---
 
@@ -655,9 +682,9 @@ flowchart TB
   AUTH --> G
   CAT --> CDB
   CAT -.->|"catalog:* (60s)"| R
-  USER["user-service :8083<br/>profiles · addresses (next)"]
+  USER["user-service :8083<br/>profiles · addresses"]
   UDB[("Neon user_db")]
-  Client -.->|"direct in dev;<br/>/api/v1/users/** via gateway planned"| USER
+  GW -->|"/api/v1/users/**"| USER
   USER --> UDB
 ```
 
@@ -796,7 +823,7 @@ flowchart TD
 | 3 | catalog-service | Done |
 | 3b | Roles, InstaShop seed data | Done |
 | 3c | Redis on auth / gateway / catalog | Done |
-| 4 | user-service (profile, addresses) | In progress |
+| 4 | user-service (profile, addresses) | Code done, tests pending |
 | 5 | cart-service + first gRPC (cart → catalog) | Planned |
 | 6 | order + payment (idempotent checkout) | Planned |
 | 7 | Kafka + notification-service | Planned |
@@ -833,3 +860,6 @@ Every change to this file, newest at the bottom. Times are UTC-5.
 | 2026-12-29 01:30 | Added Phase 4 decisions D-069 → D-077 (user-service, JWT check, token identity, profile and address tables, profile on first use, profile updates, request-body errors, address rules, gateway route) |
 | 2026-12-29 01:30 | Timeline and build order mark Phase 4 in progress; "System today" includes user-service |
 | 2026-12-29 01:31 | Linked the new `phase4.md` |
+| 2026-12-30 18:03 | D-076 and D-077 marked implemented (testing pending); Update lines added to D-030, D-073, and D-074 |
+| 2026-12-30 18:03 | Added D-078 (default address lifecycle and limit response) and D-079 (per-user pessimistic lock for address writes) |
+| 2026-12-30 18:03 | Timeline now Dec 23–30, D-069 → D-079; "System today" routes user-service through the gateway; build order 4 marked code done, tests pending |

@@ -1,13 +1,13 @@
 # Phase 4 — User Service
 
-**Status:** In progress  
+**Status:** Code complete, testing pending  
 **Service:** `user-service` (`com.instashop.user_service`)  
 **Port:** `8083` (bound to `127.0.0.1` in development)  
 **Database:** Neon PostgreSQL — `user_db`  
-**Gateway:** `Path=/api/v1/users/**` → `http://127.0.0.1:8083` (planned; login required)  
+**Gateway:** `Path=/api/v1/users/**` → `http://127.0.0.1:8083` (login required)  
 **Goal:** Store the logged-in customer's profile and delivery addresses.  
 **Out of scope (at Phase 4 cut):** Login and passwords (auth-service), rider profiles, admin user management, gRPC access for order-service.  
-**Decisions:** D-069 → D-077 in [`decisions.md`](decisions.md).
+**Decisions:** D-069 → D-079 in [`decisions.md`](decisions.md).
 
 ---
 
@@ -19,6 +19,7 @@
 - Profile API: read and update the caller's own profile
 - Address API: list, add, update, delete, and set a default address
 - Every address query scoped to the caller
+- Address writes serialised per user so limits hold under concurrent requests
 - Routed through **api-gateway :8080** with login required
 
 ---
@@ -38,11 +39,11 @@ flowchart LR
   Client -->|login| GW
   GW --> Auth
   Client -->|/api/v1/users/** + Bearer JWT| GW
-  GW -.->|planned route| User
+  GW -->|/api/v1/users/**| User
   User --> DB
 ```
 
-user-service does not call auth-service. It verifies the JWT signature with the shared `JWT_SECRET` and reads the user from the token. Until the gateway route is added, test user-service directly on `127.0.0.1:8083`.
+user-service does not call auth-service. It verifies the JWT signature with the shared `JWT_SECRET` and reads the user from the token.
 
 ### 2.2 Ownership
 
@@ -71,8 +72,11 @@ com.instashop.user_service
 │   ├── JwtConfig.java
 │   └── SecurityConfig.java
 ├── controller
+│   ├── AddressController.java
 │   └── UserController.java
 ├── dto
+│   ├── AddressRequest.java
+│   ├── AddressResponse.java
 │   ├── ApiError.java
 │   ├── UpdateProfileRequest.java
 │   └── UserProfileResponse.java
@@ -86,10 +90,9 @@ com.instashop.user_service
 │   ├── AddressRepository.java
 │   └── UserProfileRepository.java
 └── service
+    ├── AddressService.java
     └── UserProfileService.java
 ```
-
-Address DTOs, an address service, and an address controller are still to be added.
 
 ### 3.2 Data model
 
@@ -129,11 +132,11 @@ All `/api/v1/users/**` endpoints require `Authorization: Bearer <accessToken>`.
 |--------|------|-------------|--------|
 | GET | `/api/v1/users/me` | Own profile, created on first use | Built |
 | PUT | `/api/v1/users/me` | Replace name and phone | Built |
-| GET | `/api/v1/users/me/addresses` | List own addresses | Planned |
-| POST | `/api/v1/users/me/addresses` | Add an address | Planned |
-| PUT | `/api/v1/users/me/addresses/{id}` | Update an own address | Planned |
-| DELETE | `/api/v1/users/me/addresses/{id}` | Delete an own address | Planned |
-| PUT | `/api/v1/users/me/addresses/{id}/default` | Make an own address the default | Planned |
+| GET | `/api/v1/users/me/addresses` | List own addresses, oldest first | Built |
+| POST | `/api/v1/users/me/addresses` | Add an address (201) | Built |
+| PUT | `/api/v1/users/me/addresses/{id}` | Update an own address | Built |
+| DELETE | `/api/v1/users/me/addresses/{id}` | Delete an own address (204) | Built |
+| PUT | `/api/v1/users/me/addresses/{id}/default` | Make an own address the default (no body) | Built |
 | GET | `/actuator/health`, `/actuator/info` | Health, public | Built |
 
 Profile update body:
@@ -148,13 +151,43 @@ Profile update body:
 - `name`: required, up to 200 characters.
 - `phone`: optional, up to 20 characters. Omitting it clears the stored phone.
 
+Address body for `POST` and `PUT`:
+
+```json
+{
+  "label": "Home",
+  "line1": "123 Main St",
+  "line2": "Apt 4B",
+  "city": "Toronto",
+  "state": "ON",
+  "postalCode": "M5V 2T6",
+  "country": "Canada"
+}
+```
+
+| Field | Required | Max length |
+|-------|----------|------------|
+| `label` | Yes | 40 |
+| `line1` | Yes | 200 |
+| `line2` | No | 200 |
+| `city` | Yes | 100 |
+| `state` | No | 100 |
+| `postalCode` | Yes | 20 |
+| `country` | Yes | 60 |
+
+Values are trimmed. A blank or omitted optional field is stored as `null`, so leaving it out of a `PUT` clears it. The response adds `id`, `defaultAddress`, `createdAt`, and `updatedAt`. The body accepts neither a user ID nor a default flag.
+
 ### 3.4 Business rules
 
 - The user ID comes from the JWT subject. The email comes from the `email` claim.
 - A missing profile is created with `insert ... on conflict (user_id) do nothing`, so simultaneous first requests create only one row. The starting name is the text before `@` in the email.
 - An address is found with `findByIdAndUserId`. Another customer's address returns **404**.
-- Each user has one default address (planned).
-- Each user can store at most 10 addresses (planned).
+- Each user with at least one address has exactly one default address.
+- The first address becomes the default. Later addresses start as non-default.
+- Setting a new default clears the flag on all of the user's other addresses.
+- Deleting the default address makes the oldest remaining address the default.
+- Each user can store at most 10 addresses. The 11th returns **409**.
+- Every address write first takes a pessimistic write lock on the caller's `user_profiles` row, creating that row if needed. Writes from the same user run one at a time; other users are unaffected. Listing takes no lock.
 
 ### 3.5 Class responsibilities
 
@@ -163,8 +196,10 @@ Profile update body:
 | `JwtConfig` | HS256 token decoder using `JWT_SECRET` |
 | `SecurityConfig` | Stateless security; only actuator health and info are public |
 | `UserController` | Profile endpoints; reads identity from the JWT |
-| `UserProfileService` | Load or create the profile, update it |
-| `UserProfileRepository` | Profile storage and race-safe creation |
+| `AddressController` | Address endpoints; reads identity from the JWT |
+| `UserProfileService` | Load or create the profile, update it, take the per-user lock |
+| `AddressService` | Address rules: ownership, limit, default handling |
+| `UserProfileRepository` | Profile storage, race-safe creation, and row lock |
 | `AddressRepository` | Address queries scoped by user |
 | `GlobalExceptionHandler` | Standard `ApiError` responses |
 
@@ -175,8 +210,10 @@ Profile update body:
 | Missing or invalid token | 401 |
 | Invalid field values (response lists each field) | 400 |
 | Missing or malformed JSON body | 400 |
+| Address ID is not a valid UUID | 400 |
 | Address not found for this user | 404 |
 | Wrong HTTP method | 405 |
+| Address limit of 10 reached | 409 |
 | Unexpected failure | 500, details only in the server log |
 
 ### 3.7 Config / env
@@ -219,9 +256,36 @@ sequenceDiagram
   US-->>U: UserProfileResponse
 ```
 
+Adding an address:
+
+```mermaid
+sequenceDiagram
+  actor U as Client
+  participant GW as api-gateway :8080
+  participant US as user-service :8083
+  participant DB as user_db
+
+  U->>GW: POST /api/v1/users/me/addresses + Bearer
+  GW->>GW: Verify JWT
+  GW->>US: Forward
+  US->>US: Verify JWT, validate body
+  US->>DB: Begin transaction, lock profile row
+  US->>DB: Count the user's addresses
+  alt 10 addresses already
+    US->>DB: Roll back, release lock
+    US-->>U: 409 Conflict
+  else Below the limit
+    US->>DB: Insert address (default if first)
+    US->>DB: Commit, release lock
+    US-->>U: 201 AddressResponse
+  end
+```
+
+A second address write from the same user waits at the lock until the first transaction ends.
+
 ---
 
-## 5. Gateway changes (planned)
+## 5. Gateway changes
 
 ```yaml
 - id: user-service
@@ -244,8 +308,8 @@ No new gateway security rule is needed. Every path that is not explicitly public
 | 4 | Entities + repositories | Yes |
 | 5 | Profile DTOs, errors, service, controller | Yes |
 | 6 | Test profile API | Pending |
-| 7 | Address endpoints and rules | Pending |
-| 8 | Gateway route | Pending |
+| 7 | Address endpoints and rules | Yes |
+| 8 | Gateway route | Yes |
 | 9 | End-to-end test via `:8080` | Pending |
 
 ---
