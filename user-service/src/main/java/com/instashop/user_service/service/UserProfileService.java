@@ -6,7 +6,9 @@ import com.instashop.user_service.entity.UserProfile;
 import com.instashop.user_service.repository.UserProfileRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+
 
 import java.util.UUID;
 
@@ -28,6 +30,14 @@ public class UserProfileService {
         profile.setPhone(request.getPhone() == null ? null : request.getPhone().trim());
         profileRepository.saveAndFlush(profile);
         return toResponse(profile , email);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockUser(UUID userId , String email){
+        if(profileRepository.lockByUserId(userId).isEmpty()){
+            profileRepository.insertIfMissing(userId , defaultName(email));
+            profileRepository.lockByUserId(userId).orElseThrow();
+        }
     }
 
     private UserProfile loadOrCreate(UUID userId , String email){
